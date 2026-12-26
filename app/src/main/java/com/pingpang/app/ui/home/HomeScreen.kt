@@ -1,217 +1,332 @@
 package com.pingpang.app.ui.home
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.EventNote
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pingpang.app.PingPangApp
+import com.pingpang.app.data.JsonUtils
 import com.pingpang.app.data.TrainingTemplates
 import com.pingpang.app.ui.common.PingPangViewModelFactory
+import com.pingpang.app.ui.components.AppCard
+import com.pingpang.app.ui.components.CuePill
+import com.pingpang.app.ui.components.EmptyStateCard
+import com.pingpang.app.ui.components.HeroActionCard
+import com.pingpang.app.ui.components.SectionTitle
+import com.pingpang.app.ui.components.TagBadge
+import com.pingpang.app.ui.components.TnumText
+import com.pingpang.app.ui.theme.PingPangColors
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
-
-private val gray = Color(0xFFD3D1C7)
-private val blueLight = Color(0xFFB5D4F4)
-private val blueMid = Color(0xFF378ADD)
-private val blueDeep = Color(0xFF185FA5)
+import java.util.Locale
 
 /**
- * 首页 · 训练看板：统计卡 / 阶段进度 / 14 天热力图 / 类型分布 / 待办 / 快捷操作。
+ * Tab 1 ·「练」首页（极简双层结构）：
+ * 唯一视觉主角（行动卡 + 练前 Cue）→ 极简阶段进度 → 14 天热力点阵 → 最近 3 条记录。
  */
 @Composable
 fun HomeScreen(
-    onCheckin: () -> Unit,
-    onRecord: () -> Unit,
-    onCompare: () -> Unit,
-    onHistory: () -> Unit,
+    onStartLive: (planId: Long, content: String, cue: String) -> Unit,
+    onCheckin: (planId: Long, content: String) -> Unit,
+    onOpenPlans: () -> Unit,
+    onOpenPlanDetail: (Long) -> Unit,
+    onOpenCoach: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenSession: (Long) -> Unit,
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as PingPangApp
+    val db = app.database
+
     val vm: DashboardViewModel = viewModel(
         factory = PingPangViewModelFactory(
-            stagePlanDao = app.database.stagePlanDao(),
-            trainingDao = app.database.trainingSessionDao(),
-            weekPlanDao = app.database.weekPlanDao(),
-            videoClipDao = app.database.videoClipDao(),
+            stagePlanDao = db.stagePlanDao(),
+            trainingDao = db.trainingSessionDao(),
+            weekPlanDao = db.weekPlanDao(),
+            videoClipDao = db.videoClipDao(),
         )
     )
     val month by vm.month.collectAsState()
     val heatmap by vm.heatmap.collectAsState()
-    val types by vm.types.collectAsState()
     val stage by vm.stage.collectAsState()
-    val todos by vm.todos.collectAsState()
+    val activeStages by db.stagePlanDao().observeActive().collectAsState(initial = emptyList())
+    val allSessions by db.trainingSessionDao().observeAll().collectAsState(initial = emptyList())
+    val allSkills by db.skillCardDao().observeAll().collectAsState(initial = emptyList())
 
-    val today = LocalDate.now().format(DateTimeFormatter.ofPattern("M月d日 EEEE", java.util.Locale.CHINA))
+    val activeStage = activeStages.firstOrNull()
+    val activeWeeks by remember(activeStage?.id) {
+        if (activeStage != null) db.weekPlanDao().observeForStage(activeStage.id)
+        else kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+
+    // 练前一句话 Cue：优先取最近一次打卡留下的下次提示，否则取技术卡置顶口诀
+    val activeCue = remember(allSessions, allSkills) {
+        allSessions.firstOrNull { it.cueText.isNotBlank() }?.cueText
+            ?: allSkills.firstOrNull { it.topCue.isNotBlank() }?.topCue
+            ?: "沉肩盯球，等来球到高点再收前臂摩擦"
+    }
+
+    // 推导今日推荐训练课
+    val nextLesson = remember(activeStage, activeWeeks, allSessions) {
+        if (activeStage == null || activeWeeks.isEmpty()) {
+            Triple(-1L, "自由训练 · 专注动作质量", "无进行中计划，随时开练")
+        } else {
+            val daysElapsed = runCatching {
+                java.time.temporal.ChronoUnit.DAYS.between(LocalDate.parse(activeStage.startDate), LocalDate.now()).toInt()
+            }.getOrDefault(0).coerceAtLeast(0)
+            val weekNo = (daysElapsed / 7 + 1).coerceIn(1, activeWeeks.size)
+            val week = activeWeeks.firstOrNull { it.weekNo == weekNo } ?: activeWeeks.first()
+            val lessons = JsonUtils.sessionsFromJson(week.sessionsJson)
+            val recentContents = allSessions.take(5).map { it.content }.toSet()
+            val pick = lessons.firstOrNull { it.second !in recentContents } ?: lessons.firstOrNull()
+            val title = pick?.second ?: week.theme
+            val subtitle = "第 ${week.weekNo} 周 · ${week.theme}"
+            Triple(activeStage.id, title, subtitle)
+        }
+    }
+
+    val todayLabel = remember {
+        LocalDate.now().format(DateTimeFormatter.ofPattern("M月d日 E", Locale.CHINA))
+    }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // 标题
+        // 顶栏：标题 + 计划/AI顾问 轻量入口
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("乒乓训练助手", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-            Text(today, style = MaterialTheme.typography.bodySmall)
+            Column(Modifier.weight(1f)) {
+                Text("乒乓训练助手", style = MaterialTheme.typography.headlineSmall)
+                Text(todayLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onOpenPlans) {
+                Icon(Icons.AutoMirrored.Filled.EventNote, contentDescription = "训练计划")
+            }
+            IconButton(onClick = onOpenCoach) {
+                Icon(Icons.Filled.AutoAwesome, contentDescription = "AI 顾问", tint = PingPangColors.BallOrange)
+            }
         }
 
-        // 统计卡
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            StatCard("${month.cnt}", "本月训练", Modifier.weight(1f))
-            StatCard("${month.mins / 60}h${month.mins % 60}m", "总时长", Modifier.weight(1f))
-            StatCard("${month.rate}%", "完成率", Modifier.weight(1f))
-            StatCard("${month.streak}", "连续天数", Modifier.weight(1f))
+        // 唯一视觉主角：实心球台蓝行动卡
+        HeroActionCard {
+            CuePill(text = "练前提示：$activeCue", onDark = true)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    nextLesson.third,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.78f),
+                )
+                Text(
+                    nextLesson.second,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { onStartLive(nextLesson.first, nextLesson.second, activeCue) },
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.White,
+                        contentColor = PingPangColors.TableBlueDark,
+                    ),
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("开始练", fontWeight = FontWeight.SemiBold)
+                }
+                Surface(
+                    onClick = { onCheckin(nextLesson.first, if (nextLesson.first > 0) nextLesson.second else "") },
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White.copy(alpha = 0.16f),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("30 秒打卡", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                    }
+                }
+            }
         }
 
-        // 阶段计划进度
-        stage?.let { s ->
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row {
-                        Text(s.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                        Text("剩 ${s.daysLeft} 天", style = MaterialTheme.typography.bodySmall)
+        // 极简阶段进度条
+        if (stage != null && activeStage != null) {
+            val s = stage!!
+            val pct = if (s.planned > 0) (s.done.toFloat() / s.planned).coerceIn(0f, 1f) else 0f
+            AppCard(
+                onClick = { onOpenPlanDetail(activeStage.id) },
+                contentPadding = PaddingValues(16.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(s.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    Text(
+                        "剩 ${s.daysLeft} 天",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Icon(
+                        Icons.Filled.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(pct)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                }
+                Text(
+                    "已完成 ${s.done}/${s.planned.coerceAtLeast(1)} 节 · 每周 ${activeStage.weeklyTimes} 次",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        // 近 14 天极简热力点阵 + 本月精炼一行数字
+        AppCard(contentPadding = PaddingValues(16.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("近 14 天节奏", style = MaterialTheme.typography.titleSmall)
+                TnumText(
+                    text = "本月 ${month.cnt} 次 · ${month.mins / 60}h${month.mins % 60}m · 连续 ${month.streak} 天",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                heatmap.forEach { mins ->
+                    val dotColor = when {
+                        mins <= 0 -> MaterialTheme.colorScheme.surfaceVariant
+                        mins < 30 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
+                        mins < 60 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+                        else -> MaterialTheme.colorScheme.primary
                     }
                     Box(
-                        Modifier.fillMaxWidth().height(8.dp)
-                            .background(gray, RoundedCornerShape(4.dp)),
-                    ) {
-                        val pct = if (s.planned > 0) (s.done.toFloat() / s.planned).coerceIn(0f, 1f) else 0f
-                        Box(
-                            Modifier.fillMaxWidth(pct).fillMaxHeight()
-                                .background(blueDeep, RoundedCornerShape(4.dp)),
-                        )
-                    }
-                    Text(
-                        "已完成 ${s.done}/${s.planned} 次 · ${s.weekInfo}",
-                        style = MaterialTheme.typography.bodySmall,
+                        Modifier
+                            .size(width = 16.dp, height = 22.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(dotColor),
                     )
                 }
             }
         }
 
-        // 近 14 天热力图
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("近 14 天打卡", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    heatmap.forEach { mins ->
-                        val color = when {
-                            mins <= 0 -> gray
-                            mins < 30 -> blueLight
-                            mins < 60 -> blueMid
-                            else -> blueDeep
-                        }
-                        Box(
-                            Modifier.weight(1f).height(32.dp)
-                                .background(color, RoundedCornerShape(6.dp)),
-                        )
-                    }
-                }
-                Text(
-                    heatmap.sum().let {
-                        if (it > 0) "14 天共训练 ${it} 分钟" else "最近 14 天还没有训练记录"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        }
-
-        // 训练类型分布
-        if (types.isNotEmpty()) {
-            val total = types.sumOf { it.cnt }.coerceAtLeast(1)
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("训练类型分布", style = MaterialTheme.typography.titleSmall)
-                    types.forEach { t ->
-                        val label = TrainingTemplates.typeLabel(t.type)
-                        val pct = t.cnt * 100 / total
+        // 最近训练（3 条）
+        SectionTitle(title = "最近训练", actionLabel = "全部 ›", onAction = onOpenHistory)
+        if (allSessions.isEmpty()) {
+            EmptyStateCard(
+                title = "还没有训练记录",
+                subtitle = "点上方「开始练」或「30 秒打卡」，记录你的第一堂球馆训练",
+                actionLabel = "立即记一条 →",
+                onAction = { onCheckin(-1L, "") },
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                allSessions.take(3).forEach { s ->
+                    val metricSummary = JsonUtils.formatStatsChinese(s.durationMin, s.statsJson)
+                    AppCard(
+                        onClick = { onOpenSession(s.id) },
+                        contentPadding = PaddingValues(14.dp),
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(56.dp))
-                            Box(
-                                Modifier.weight(1f).height(10.dp)
-                                    .background(gray, RoundedCornerShape(5.dp)),
-                            ) {
-                                Box(
-                                    Modifier.fillMaxWidth(pct / 100f).fillMaxHeight()
-                                        .background(barColor(t.type), RoundedCornerShape(5.dp)),
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TagBadge(
+                                        text = TrainingTemplates.typeLabel(s.type),
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                    Text(
+                                        s.content,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    buildString {
+                                        append(s.date)
+                                        if (metricSummary.isNotBlank()) append(" · $metricSummary")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Text("$pct%", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 8.dp))
+                            Icon(
+                                Icons.Filled.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                     }
                 }
             }
         }
-
-        // 待办提醒
-        if (todos.pendingSessions > 0 || todos.unlinkedVideos > 0) {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("待办提醒", style = MaterialTheme.typography.titleSmall)
-                    if (todos.pendingSessions > 0) {
-                        Text("· ${todos.pendingSessions} 节计划训练课未打卡", style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (todos.unlinkedVideos > 0) {
-                        Text("· ${todos.unlinkedVideos} 个视频未关联复盘", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-        }
-
-        HorizontalDivider()
-
-        // 快捷操作
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onCheckin, modifier = Modifier.weight(1f)) { Text("记录训练") }
-            OutlinedButton(onClick = onRecord, modifier = Modifier.weight(1f)) { Text("拍视频") }
-        }
-        OutlinedButton(onClick = onCompare, modifier = Modifier.fillMaxWidth()) {
-            Text("多视频比对工作台")
-        }
-        OutlinedButton(onClick = onHistory, modifier = Modifier.fillMaxWidth()) {
-            Text("全部训练记录")
-        }
+        Spacer(Modifier.height(12.dp))
     }
-}
-
-@Composable
-private fun StatCard(value: String, label: String, modifier: Modifier = Modifier) {
-    Card(modifier) {
-        Column(
-            Modifier.fillMaxWidth().padding(vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(value, style = MaterialTheme.typography.titleLarge)
-            Text(label, style = MaterialTheme.typography.bodySmall)
-        }
-    }
-}
-
-private fun barColor(type: String): Color = when (type) {
-    "MULTI_BALL" -> blueDeep
-    "SINGLE_BALL" -> Color(0xFF0F6E56)
-    else -> Color(0xFFBA7517)
 }

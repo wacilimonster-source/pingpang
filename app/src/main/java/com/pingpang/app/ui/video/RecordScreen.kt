@@ -1,30 +1,55 @@
 package com.pingpang.app.ui.video
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.media.MediaMetadataRetriever
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
 import androidx.camera.video.Recorder
 import androidx.camera.video.Recording
 import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -36,28 +61,38 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.pingpang.app.PingPangApp
+import com.pingpang.app.data.JsonUtils
+import com.pingpang.app.data.TrainingTemplates
 import com.pingpang.app.data.VideoThumbnailer
 import com.pingpang.app.data.model.VideoClip
+import com.pingpang.app.ui.theme.PingPangColors
 import com.pingpang.app.util.MediaHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-
-private val speeds = listOf(0.25f, 0.5f, 1f)
+import java.util.ArrayDeque
+import java.util.concurrent.Executors
 
 /**
- * 视频录制（F08）：CameraX 全屏预览 + 录制/停止（CameraX 1.3 video API）。
+ * 拍摄与延迟回看合页（P2-CAPTURE）：
+ * - 录像模式：HD 高流畅录制 + 球台水平参考线 + 优雅 stop + 拍完 3 秒轻命名打标抽屉
+ * - 延迟回看模式：纯内存环形帧缓冲（5s/10s/15s），规避 MP4 moov 限制，支持冻结与逐帧回看刚才那一拍
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RecordScreen(
+    initialMode: String = "record",
     onBack: () -> Unit,
     onSaved: () -> Unit,
 ) {
@@ -65,15 +100,56 @@ fun RecordScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
+    var mode by remember { mutableStateOf(initialMode) } // "record" / "delay"
+    var showGuide by remember { mutableStateOf(true) }
+    var cameraSelector by remember { mutableStateOf(CameraSelector.DEFAULT_BACK_CAMERA) }
+
     val previewView = remember { PreviewView(context) }
     var recording by remember { mutableStateOf(false) }
-    var stopping by remember { mutableStateOf(false) }   // 已点停止、等待 finalize
+    var stopping by remember { mutableStateOf(false) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
-    var outputPath by remember { mutableStateOf<String?>(null) }
-    var cameraSelector by remember { mutableStateOf(CameraSelector.DEFAULT_BACK_CAMERA) }
     var recordSeconds by remember { mutableIntStateOf(0) }
 
-    // 录制计时：每秒递增，展示在预览顶部
+    // 拍完 3 秒轻命名弹窗
+    var justSavedClip by remember { mutableStateOf<VideoClip?>(null) }
+
+    // 延迟回看环形帧缓冲状态
+    var delaySec by remember { mutableIntStateOf(8) }
+    var delayFrozen by remember { mutableStateOf(false) }
+    val ringBuffer = remember { ArrayDeque<Pair<Long, Bitmap>>(160) }
+    var frozenFrames by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var frozenIndex by remember { mutableIntStateOf(0) }
+    var currentDelayedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+
+    var granted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        granted = res[Manifest.permission.CAMERA] == true
+    }
+
+    LaunchedEffect(Unit) {
+        if (!granted) permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+    }
+
+    // 保持常亮
+    DisposableEffect(Unit) {
+        val window = (context as? Activity)?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            runCatching { activeRecording?.stop() }
+            activeRecording = null
+            analysisExecutor.shutdown()
+            ProcessCameraProvider.getInstance(context).addListener({
+                runCatching { ProcessCameraProvider.getInstance(context).get().unbindAll() }
+            }, ContextCompat.getMainExecutor(context))
+        }
+    }
+
     LaunchedEffect(recording) {
         recordSeconds = 0
         while (recording) {
@@ -82,71 +158,99 @@ fun RecordScreen(
         }
     }
 
-    var granted by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                PackageManager.PERMISSION_GRANTED
-        )
-    }
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { result ->
-        granted = result[Manifest.permission.CAMERA] == true &&
-            (result[Manifest.permission.RECORD_AUDIO] ?: true)
-    }
-
-    LaunchedEffect(Unit) {
-        if (!granted) {
-            permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
-        }
-    }
-
-    fun saveClip(path: String) {
-        scope.launch {
-            val thumb = withContext(Dispatchers.IO) { VideoThumbnailer.generate(context, path) }
-            val duration = withContext(Dispatchers.IO) {
-                try {
-                    val r = android.media.MediaMetadataRetriever()
-                    r.setDataSource(path)
-                    val d = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
-                        ?.toLongOrNull() ?: 0L
-                    r.release()
-                    d
-                } catch (e: Exception) { 0L }
-            }
-            val db = (context.applicationContext as PingPangApp).database
-            db.videoClipDao().insert(
-                VideoClip(
-                    filePath = path,
-                    date = java.time.LocalDate.now().toString(),
-                    source = "RECORDED",
-                    tagsJson = "[]",
-                    durationMs = duration,
-                    thumbPath = thumb,
-                )
-            )
-            Toast.makeText(context, "录制已保存", Toast.LENGTH_SHORT).show()
-            onSaved()
-        }
-    }
-
-    // 绑定实时预览（仅在未录制时调用；绑定 Preview 会先解除绑定，确保干净）
-    fun bindPreview() {
+    fun bindCameraForCurrentMode() {
+        if (!granted) return
         ProcessCameraProvider.getInstance(context).addListener({
-            try {
+            runCatching {
                 val provider = ProcessCameraProvider.getInstance(context).get()
-                val preview = androidx.camera.core.Preview.Builder().build()
-                preview.setSurfaceProvider(previewView.surfaceProvider)
                 provider.unbindAll()
-                provider.bindToLifecycle(lifecycleOwner, cameraSelector, preview)
-            } catch (e: Exception) { /* ignore */ }
+                val preview = Preview.Builder().build().also {
+                    it.setSurfaceProvider(previewView.surfaceProvider)
+                }
+                if (mode == "delay") {
+                    var lastSampleMs = 0L
+                    val analyzer = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                    analyzer.setAnalyzer(analysisExecutor) { imageProxy ->
+                        try {
+                            val now = System.currentTimeMillis()
+                            // 约 8fps 降采样进环形缓冲，极省内存且足够看清挥拍轨迹
+                            if (!delayFrozen && now - lastSampleMs >= 120L) {
+                                lastSampleMs = now
+                                val rawBmp = imageProxy.toBitmap()
+                                val rot = imageProxy.imageInfo.rotationDegrees.toFloat()
+                                val scale = 420f / maxOf(rawBmp.width, rawBmp.height).coerceAtLeast(1)
+                                val m = Matrix().apply {
+                                    postScale(scale, scale)
+                                    if (rot != 0f) postRotate(rot)
+                                }
+                                val small = Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, m, true)
+                                rawBmp.recycle()
+                                synchronized(ringBuffer) {
+                                    ringBuffer.addLast(now to small)
+                                    val cutoff = now - (delaySec * 1000L + 3000L)
+                                    while (ringBuffer.size > 140 || (ringBuffer.size > 10 && ringBuffer.first.first < cutoff)) {
+                                        ringBuffer.removeFirst()
+                                    }
+                                    val targetTime = now - delaySec * 1000L
+                                    val display = ringBuffer.firstOrNull { it.first >= targetTime }?.second
+                                        ?: ringBuffer.firstOrNull()?.second
+                                    if (display != null) {
+                                        currentDelayedBitmap = display
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {
+                        } finally {
+                            imageProxy.close()
+                        }
+                    }
+                    provider.bindToLifecycle(lifecycleOwner, cameraSelector, preview, analyzer)
+                } else {
+                    provider.bindToLifecycle(lifecycleOwner, cameraSelector, preview)
+                }
+            }
         }, ContextCompat.getMainExecutor(context))
     }
 
-    // 进入页面（已授权）即显示实时画面
-    LaunchedEffect(granted, cameraSelector) {
+    LaunchedEffect(granted, cameraSelector, mode) {
         if (granted && !recording) {
-            bindPreview()
+            synchronized(ringBuffer) { ringBuffer.clear() }
+            currentDelayedBitmap = null
+            delayFrozen = false
+            bindCameraForCurrentMode()
+        }
+    }
+
+    fun saveClipAndPrompt(path: String) {
+        scope.launch {
+            val thumb = withContext(Dispatchers.IO) { VideoThumbnailer.generate(context, path) }
+            var duration = 0L
+            var fps = 30f
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val r = MediaMetadataRetriever()
+                    r.setDataSource(path)
+                    duration = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    val frames = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toFloatOrNull()
+                    if (frames != null && duration > 0) fps = (frames * 1000f / duration).coerceIn(15f, 240f)
+                    r.release()
+                }
+            }
+            val db = (context.applicationContext as PingPangApp).database
+            val clip = VideoClip(
+                filePath = path,
+                date = java.time.LocalDate.now().toString(),
+                source = "RECORDED",
+                tagsJson = "[]",
+                durationMs = duration,
+                thumbPath = thumb,
+                title = "训练录像",
+                fps = fps,
+            )
+            val id = db.videoClipDao().insert(clip)
+            justSavedClip = clip.copy(id = id)
         }
     }
 
@@ -155,73 +259,49 @@ fun RecordScreen(
             permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
             return
         }
-        // 等待 finalize 期间忽略再次点击，避免重复 stop / 误触开始
         if (stopping) return
         if (recording) {
-            // 优雅停止：用 Recording.stop() 触发 finalize（保存文件），不要 unbindAll，
-            // 否则录制器在活跃状态被强拆会崩溃。
-            try {
-                activeRecording?.stop()
-            } catch (e: Exception) { /* ignore */ }
+            runCatching { activeRecording?.stop() }
             activeRecording = null
             recording = false
             stopping = true
             return
         }
-
-        // 存储空间检查（PRD §4.4）：不足 200MB 禁止开始录制
         if (!MediaHelper.ensureStorage(context, 200L * 1024 * 1024)) {
-            Toast.makeText(context, "存储空间不足，请清理后再录制", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "存储空间不足（需 ≥200MB）", Toast.LENGTH_SHORT).show()
             return
         }
-
         val dir = File(context.filesDir, "videos").apply { mkdirs() }
         val file = File(dir, "rec_${System.currentTimeMillis()}.mp4")
-        outputPath = file.absolutePath
-
         ProcessCameraProvider.getInstance(context).addListener({
             val provider = ProcessCameraProvider.getInstance(context).get()
             try {
-                val recorder = Recorder.Builder().build()
+                // 优先 HD 高流畅度，避免球馆拖影
+                val recorder = Recorder.Builder()
+                    .setQualitySelector(QualitySelector.from(Quality.HD))
+                    .build()
                 val videoCapture = VideoCapture.withOutput(recorder)
-                val preview = androidx.camera.core.Preview.Builder().build()
-                preview.setSurfaceProvider(previewView.surfaceProvider)
+                val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
                 provider.unbindAll()
-                // 预览 + 录制 同时绑定（录制过程中画面持续可见）
                 provider.bindToLifecycle(lifecycleOwner, cameraSelector, preview, videoCapture)
                 recording = true
 
                 val options = FileOutputOptions.Builder(file).build()
-                val pending = recorder.prepareRecording(context, options).withAudioEnabled()
-                val rec = pending.start(ContextCompat.getMainExecutor(context)) { event ->
-                    when (event) {
-                        is VideoRecordEvent.Finalize -> {
-                            stopping = false
-                            recording = false
-                            activeRecording = null
-                            if (event.hasError()) {
-                                Toast.makeText(
-                                    context,
-                                    "录制出错：${event.cause?.message ?: "error=${event.error}"}",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            } else {
-                                val path = event.outputResults.outputUri.path
-                                if (path != null) {
-                                    saveClip(path)
-                                } else {
-                                    Toast.makeText(context, "录制保存失败", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        }
-                        else -> Unit
-                    }
+                val hasAudio = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                val pending = recorder.prepareRecording(context, options).let {
+                    if (hasAudio) it.withAudioEnabled() else it
                 }
-                if (rec == null) {
-                    recording = false
-                    Toast.makeText(context, "相机启动失败", Toast.LENGTH_SHORT).show()
-                } else {
-                    activeRecording = rec
+                activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+                    if (event is VideoRecordEvent.Finalize) {
+                        stopping = false
+                        recording = false
+                        activeRecording = null
+                        if (event.hasError()) {
+                            Toast.makeText(context, "录制出错：${event.cause?.message ?: event.error}", Toast.LENGTH_SHORT).show()
+                        } else {
+                            event.outputResults.outputUri.path?.let { saveClipAndPrompt(it) }
+                        }
+                    }
                 }
             } catch (e: Exception) {
                 recording = false
@@ -230,73 +310,221 @@ fun RecordScreen(
         }, ContextCompat.getMainExecutor(context))
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            // 退出页面：若仍在录制先优雅停止，再解除绑定（避免强拆相机崩溃）
-            try {
-                activeRecording?.stop()
-            } catch (e: Exception) { /* ignore */ }
-            activeRecording = null
-            ProcessCameraProvider.getInstance(context).addListener({
-                try {
-                    ProcessCameraProvider.getInstance(context).get().unbindAll()
-                } catch (e: Exception) { /* ignore */ }
-            }, ContextCompat.getMainExecutor(context))
-        }
-    }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        // 相机实时预览层（延迟模式下作为底层缓冲源）
+        AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
 
-    Box(Modifier.fillMaxSize()) {
-        AndroidView(
-            factory = { previewView },
-            modifier = Modifier.fillMaxSize(),
-        )
-        // 录制计时（PRD P-RECORD：顶部显示已录时长）
-        Text(
-            text = if (recording) {
-                val m = recordSeconds / 60
-                val s = recordSeconds % 60
-                "● ${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}"
-            } else "",
-            color = Color.White,
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 24.dp)
-                .background(Color.Black.copy(alpha = 0.5f))
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-        )
-        // 底部控制条：返回(左) / 录制(中) / 切换镜头(右)，单行排布减少对画面遮挡
+        // 延迟回看渲染层（覆盖在预览之上显示 N 秒前的自己）
+        if (mode == "delay") {
+            val bmp = if (delayFrozen) frozenFrames.getOrNull(frozenIndex) else currentDelayedBitmap
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = "延迟回看画面",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().background(Color.Black),
+                )
+            } else {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.65f)), contentAlignment = Alignment.Center) {
+                    Text("正在缓冲 ${delaySec} 秒延迟画面…\n请先挥拍，${delaySec} 秒后抬头就能看到自己", color = Color.White)
+                }
+            }
+        }
+
+        // 球台水平参考线叠加层
+        if (showGuide) {
+            Canvas(Modifier.fillMaxSize()) {
+                val guide = Color.White.copy(alpha = 0.35f)
+                // 水平球台高度线
+                drawLine(guide, Offset(0f, size.height * 0.62f), Offset(size.width, size.height * 0.62f), strokeWidth = 2f)
+                // 中线参考
+                drawLine(guide, Offset(size.width * 0.5f, size.height * 0.15f), Offset(size.width * 0.5f, size.height * 0.85f), strokeWidth = 1.5f)
+            }
+        }
+
+        // 顶部状态与快捷切换栏
         Row(
             Modifier
-                .align(Alignment.BottomCenter)
+                .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.35f))
-                .padding(16.dp),
+                .background(Color.Black.copy(alpha = 0.45f))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            OutlinedButton(
-                onClick = onBack,
-                enabled = !recording && !stopping,
-            ) { Text("返回") }
+            TextButton(onClick = onBack, enabled = !recording && !stopping) {
+                Text("‹ 返回", color = Color.White)
+            }
+            if (mode == "record" && recording) {
+                val m = recordSeconds / 60
+                val s = recordSeconds % 60
+                Text(
+                    "● ${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}",
+                    color = PingPangColors.BallOrangeLight,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            } else if (mode == "delay") {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(5, 8, 12).forEach { sec ->
+                        FilterChip(
+                            selected = delaySec == sec,
+                            onClick = { delaySec = sec },
+                            label = { Text("${sec}s") },
+                        )
+                    }
+                }
+            }
+            TextButton(onClick = { showGuide = !showGuide }) {
+                Text(if (showGuide) "隐藏参考线" else "球台参考线", color = Color.White)
+            }
+        }
 
-            Button(
-                onClick = { toggleRecording() },
-                modifier = Modifier.size(72.dp),
-            ) {
-                Text(if (recording) "停止" else "录制")
+        // 底部控制栏（模式切换 + 主操作）
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (!recording && !stopping) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FilterChip(
+                        selected = mode == "record",
+                        onClick = { mode = "record" },
+                        label = { Text("高清录像") },
+                    )
+                    FilterChip(
+                        selected = mode == "delay",
+                        onClick = { mode = "delay" },
+                        label = { Text("延迟回看 (${delaySec}s)") },
+                    )
+                }
             }
 
-            OutlinedButton(
-                onClick = {
-                    cameraSelector = if (cameraSelector == CameraSelector.DEFAULT_BACK_CAMERA) {
-                        CameraSelector.DEFAULT_FRONT_CAMERA
-                    } else {
-                        CameraSelector.DEFAULT_BACK_CAMERA
+            if (mode == "record") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Spacer(Modifier.size(64.dp))
+                    Button(
+                        onClick = { toggleRecording() },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (recording) PingPangColors.BallOrange else Color.White,
+                            contentColor = if (recording) Color.White else Color.Black,
+                        ),
+                        modifier = Modifier.size(72.dp),
+                    ) {
+                        Text(if (recording) "停止" else "录")
                     }
-                },
-                enabled = !recording && !stopping,
-            ) { Text("切换镜头") }
+                    OutlinedButton(
+                        onClick = {
+                            cameraSelector = if (cameraSelector == CameraSelector.DEFAULT_BACK_CAMERA)
+                                CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                        },
+                        enabled = !recording && !stopping,
+                    ) { Text("翻转", color = Color.White) }
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (delayFrozen && frozenFrames.isNotEmpty()) {
+                        OutlinedButton(onClick = { frozenIndex = (frozenIndex - 1).coerceAtLeast(0) }) {
+                            Text("‹ 上一帧", color = Color.White)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            if (!delayFrozen) {
+                                synchronized(ringBuffer) {
+                                    frozenFrames = ringBuffer.map { it.second }
+                                }
+                                frozenIndex = (frozenFrames.size - 1).coerceAtLeast(0)
+                                delayFrozen = true
+                            } else {
+                                delayFrozen = false
+                                frozenFrames = emptyList()
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = PingPangColors.BallOrange),
+                    ) {
+                        Text(if (delayFrozen) "恢复实时延迟" else "❄ 冻结细看刚才")
+                    }
+                    if (delayFrozen && frozenFrames.isNotEmpty()) {
+                        OutlinedButton(onClick = { frozenIndex = (frozenIndex + 1).coerceAtMost(frozenFrames.lastIndex) }) {
+                            Text("下一帧 ›", color = Color.White)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 拍完 3 秒轻归档抽屉（彻底解决视频库脸盲问题）
+    justSavedClip?.let { saved ->
+        var title by remember(saved.id) { mutableStateOf("") }
+        var selectedTag by remember(saved.id) { mutableStateOf<String?>(null) }
+        ModalBottomSheet(
+            onDismissRequest = { justSavedClip = null; onSaved() },
+            sheetState = rememberModalBottomSheetState(),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("已保存录像 · 1 秒命名归档", style = MaterialTheme.typography.titleMedium)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(TrainingTemplates.videoQuickTags) { tag ->
+                        FilterChip(
+                            selected = selectedTag == tag,
+                            onClick = {
+                                selectedTag = tag
+                                if (title.isBlank()) title = tag
+                            },
+                            label = { Text(tag) },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("动作标题（可选）") },
+                    placeholder = { Text("如：反手拧拉定点") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { justSavedClip = null; onSaved() },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("跳过") }
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val db = (context.applicationContext as PingPangApp).database
+                                db.videoClipDao().update(
+                                    saved.copy(
+                                        title = title.trim().ifBlank { selectedTag ?: "训练录像" },
+                                        tagsJson = if (selectedTag != null) JsonUtils.listToString(listOf(selectedTag!!)) else "[]",
+                                    )
+                                )
+                                justSavedClip = null
+                                onSaved()
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("保存并返回") }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
         }
     }
 }

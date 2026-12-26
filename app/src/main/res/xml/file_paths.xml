@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- FileProvider 路径：允许暴露 cache/updates 目录中的 APK 供安装器读取 -->
+<!-- FileProvider 路径：APK 更新缓存、换机导出包、比对截图 -->
 <paths>
     <cache-path name="updates" path="updates/" />
+    <files-path name="transfers" path="transfers/" />
+    <files-path name="screenshots" path="screenshots/" />
 </paths>

@@ -1,11 +1,12 @@
 package com.pingpang.app.ui.plan
 
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,14 +14,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,7 +36,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.pingpang.app.PingPangApp
@@ -39,20 +46,25 @@ import com.pingpang.app.ai.AiPlanService
 import com.pingpang.app.data.DataCleaner
 import com.pingpang.app.data.JsonUtils
 import com.pingpang.app.data.TrainingTemplates
-import com.pingpang.app.data.model.TrainingSession
+import com.pingpang.app.data.model.VideoClip
+import com.pingpang.app.ui.components.AppCard
+import com.pingpang.app.ui.components.CuePill
+import com.pingpang.app.ui.components.TagBadge
+import com.pingpang.app.ui.components.TopBar
 import com.pingpang.app.util.LocalImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 训练记录详情（F06 查看 + F07 AI 复盘）。
+ * 训练记录详情（修复：中文化指标、渲染关联视频直跳比对、展示 Cue、四段式 AI 复盘）。
  */
 @Composable
 fun SessionDetailScreen(
     sessionId: Long,
     onBack: () -> Unit,
     onEdit: (Long) -> Unit,
+    onOpenCompare: (Long) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -64,66 +76,104 @@ fun SessionDetailScreen(
     var confirmDelete by remember { mutableStateOf(false) }
     var previewPhoto by remember { mutableStateOf<String?>(null) }
 
-    // Flow 响应式：采纳 AI 笔记/删除后自动刷新
     val session by db.trainingSessionDao().observeById(sessionId).collectAsState(initial = null)
+    val allVideos by db.videoClipDao().observeAll().collectAsState(initial = emptyList())
+    val allGears by db.gearDao().observeAll().collectAsState(initial = emptyList())
 
-    // 已保存的 AI 复盘草稿（PRD §8.1）：进入详情页自动加载上次生成的结果
     LaunchedEffect(session?.id, session?.aiReviewJson) {
         reviewText = JsonUtils.aiReviewContent(session?.aiReviewJson)
     }
 
     val s = session
     if (s == null) {
-        Column(Modifier.fillMaxSize().padding(16.dp)) {
-            OutlinedButton(onClick = onBack) { Text("‹ 返回") }
+        Column(Modifier.fillMaxSize().padding(20.dp)) {
+            TopBar("训练记录", onBack = onBack)
             Text("记录不存在或已删除")
         }
         return
     }
 
-    val stats = JsonUtils.stringToStats(s.statsJson)
+    val metricSummary = JsonUtils.formatStatsChinese(s.durationMin, s.statsJson)
     val photos = JsonUtils.stringToList(s.photosJson)
+    val linkedVideoIds = JsonUtils.stringToList(s.videosJson).mapNotNull { it.toLongOrNull() }
+    val linkedVideos: List<VideoClip> = linkedVideoIds.mapNotNull { vid -> allVideos.find { it.id == vid } }
+    val gearName = allGears.firstOrNull { it.id == s.gearId }?.let { "${it.blade} · ${it.fhRubber}/${it.bhRubber}" }
 
     LazyColumn(
-        Modifier.fillMaxSize().padding(16.dp),
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                OutlinedButton(onClick = onBack) { Text("‹ 返回") }
-                Text("训练记录", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 8.dp))
-                Spacer(Modifier.weight(1f))
-                OutlinedButton(onClick = { onEdit(sessionId) }) { Text("编辑") }
-            }
+            TopBar(
+                title = "训练记录",
+                onBack = onBack,
+                actions = {
+                    IconButton(onClick = { onEdit(sessionId) }) { Icon(Icons.Filled.Edit, contentDescription = "编辑") }
+                    IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Filled.Delete, contentDescription = "删除") }
+                },
+            )
         }
         item {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("${TrainingTemplates.typeLabel(s.type)} · ${s.content}", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "${s.date} · " + TrainingTemplates.completedLabel(s.completed),
-                        style = MaterialTheme.typography.bodySmall,
+            AppCard(contentPadding = PaddingValues(16.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TagBadge(
+                        TrainingTemplates.typeLabel(s.type),
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
-                    if (s.durationMin > 0 || stats.isNotEmpty()) {
-                        Text(
-                            buildString {
-                                if (s.durationMin > 0) append("时长 ${s.durationMin} 分 ")
-                                stats.forEach { (k, v) ->
-                                    append("$k=$v ")
-                                }
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
+                    TagBadge(TrainingTemplates.completedLabel(s.completed))
+                    Text(s.date, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                Text(s.content, style = MaterialTheme.typography.titleLarge)
+                if (metricSummary.isNotBlank()) {
+                    Text(metricSummary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                }
+                if (gearName != null) {
+                    Text("器材：$gearName", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        if (s.cueText.isNotBlank()) {
+            item {
+                CuePill(text = "留给下次提示：${s.cueText}", modifier = Modifier.fillMaxWidth())
             }
         }
         if (s.notes.isNotBlank()) {
             item {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("问题与收获", style = MaterialTheme.typography.titleSmall)
-                        Text(s.notes, style = MaterialTheme.typography.bodyMedium)
+                AppCard {
+                    Text("问题与收获", style = MaterialTheme.typography.titleSmall)
+                    Text(s.notes, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+        if (linkedVideos.isNotEmpty()) {
+            item {
+                AppCard {
+                    Text("关联视频（${linkedVideos.size}）", style = MaterialTheme.typography.titleSmall)
+                    linkedVideos.forEach { v ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (v.thumbPath != null) {
+                                LocalImage(
+                                    path = v.thumbPath,
+                                    modifier = Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)),
+                                )
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(v.title.ifBlank { "${v.date} 训练视频" }, style = MaterialTheme.typography.bodyMedium)
+                                Text("${v.durationMs / 1000}秒", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton(onClick = { onOpenCompare(v.id) }) {
+                                Icon(Icons.Filled.Compare, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text(" 比对")
+                            }
+                        }
                     }
                 }
             }
@@ -135,74 +185,65 @@ fun SessionDetailScreen(
                     items(photos.size) { i ->
                         LocalImage(
                             path = photos[i],
-                            modifier = Modifier.size(100.dp).aspectRatio(1f).clickable { previewPhoto = photos[i] },
-                            contentDescription = null,
+                            modifier = Modifier
+                                .size(92.dp)
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { previewPhoto = photos[i] },
                         )
                     }
                 }
             }
         }
-        item { HorizontalDivider() }
         item {
-            Text("AI 复盘", style = MaterialTheme.typography.titleSmall)
-            when {
-                reviewLoading -> Row {
-                    CircularProgressIndicator(Modifier.size(20.dp))
-                    Text("AI 正在复盘…", Modifier.padding(start = 8.dp))
-                }
-                reviewText != null -> Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AppCard {
+                Text("AI 复盘（四维建议）", style = MaterialTheme.typography.titleSmall)
+                when {
+                    reviewLoading -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(20.dp))
+                        Text("AI 正在分析…", Modifier.padding(start = 8.dp))
+                    }
+                    reviewText != null -> {
                         Text(reviewText!!, style = MaterialTheme.typography.bodyMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = {
                                 scope.launch {
-                                    db.trainingSessionDao().update(s.copy(notes = s.notes + "\n\n【AI 复盘】\n" + reviewText!!))
+                                    db.trainingSessionDao().update(s.copy(notes = (s.notes + "\n\n【AI 复盘】\n" + reviewText!!).trim()))
                                     Toast.makeText(context, "已采纳到笔记", Toast.LENGTH_SHORT).show()
                                 }
                             }) { Text("采纳为笔记") }
-                            OutlinedButton(onClick = { reviewText = null }) { Text("关闭") }
+                            OutlinedButton(onClick = { reviewText = null }) { Text("收起") }
                         }
                     }
-                }
-                else -> Button(onClick = {
-                    val config = AiPlanService.configOrNull(context)
-                    if (config == null) {
-                        reviewError = "尚未配置 AI，请先在「我的 → AI 设置」中配置"
-                        return@Button
-                    }
-                    reviewLoading = true
-                    scope.launch {
-                        try {
-                            val info = buildString {
-                                append("日期：${s.date}\n")
-                                append("内容：${s.content}\n")
-                                append("完成情况：${s.completed}\n")
-                                if (s.durationMin > 0) append("时长：${s.durationMin} 分\n")
-                                stats.forEach { (k, v) -> append("$k：$v\n") }
-                                if (s.notes.isNotBlank()) append("问题与收获：${s.notes}")
+                    else -> Button(
+                        onClick = {
+                            val config = AiPlanService.configOrNull(context)
+                            if (config == null) {
+                                reviewError = "尚未配置 AI，请先在「我 → AI 设置」填入你自己的 API Key"
+                                return@Button
                             }
-                            reviewText = AiPlanService.generateReview(config, info)
-                            // 生成后保存草稿（PRD §8.1），重新进入详情页仍可查看
-                            val text = reviewText!!
-                            db.trainingSessionDao().update(
-                                s.copy(aiReviewJson = JsonUtils.aiReviewToJson(text)),
-                            )
-                            Toast.makeText(context, "复盘已保存", Toast.LENGTH_SHORT).show()
-                        } catch (e: Exception) {
-                            reviewError = "AI 请求失败：${e.message ?: "网络错误"}"
-                        } finally {
-                            reviewLoading = false
-                        }
-                    }
-                }) { Text("生成 AI 复盘") }
-            }
-        }
-        item {
-            OutlinedButton(
-                onClick = { confirmDelete = true },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("删除记录")
+                            reviewLoading = true
+                            scope.launch {
+                                try {
+                                    val info = buildString {
+                                        append("日期：${s.date}\n内容：${s.content}\n完成：${TrainingTemplates.completedLabel(s.completed)}\n")
+                                        if (metricSummary.isNotBlank()) append("数据：$metricSummary\n")
+                                        if (s.cueText.isNotBlank()) append("下次提示：${s.cueText}\n")
+                                        if (s.notes.isNotBlank()) append("问题与收获：${s.notes}")
+                                    }
+                                    val text = AiPlanService.generateReview(config, info)
+                                    reviewText = text
+                                    db.trainingSessionDao().update(s.copy(aiReviewJson = JsonUtils.aiReviewToJson(text)))
+                                } catch (e: Exception) {
+                                    reviewError = "AI 请求失败：${e.message ?: "网络错误"}"
+                                } finally {
+                                    reviewLoading = false
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("✨ 生成四维 AI 复盘") }
+                }
             }
         }
     }
@@ -215,10 +256,7 @@ fun SessionDetailScreen(
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
-                        // 先删照片文件，再删记录，避免孤儿文件
-                        withContext(Dispatchers.IO) {
-                            s.let { DataCleaner.deleteSessionPhotos(it) }
-                        }
+                        withContext(Dispatchers.IO) { DataCleaner.deleteSessionPhotos(s) }
                         db.trainingSessionDao().deleteById(sessionId)
                         onBack()
                     }

@@ -14,8 +14,8 @@ android {
         minSdk = 26
         targetSdk = 34
         // 发布新版本时同步修改；version.txt 的 versionCode 必须 == 此值（判更新唯一依据）
-        versionCode = 5
-        versionName = "0.04"
+        versionCode = 6
+        versionName = "0.05"
     }
 
     buildTypes {
@@ -86,6 +86,7 @@ dependencies {
     implementation(libs.camerax.lifecycle)
     implementation(libs.camerax.view)
     implementation(libs.camerax.video)
+    implementation(libs.zxing.core)
 
     debugImplementation(libs.androidx.ui.tooling)
 

@@ -5,43 +5,56 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.pingpang.app.BuildConfig
+import com.pingpang.app.PingPangApp
 import com.pingpang.app.ai.AppPrefs
 import com.pingpang.app.data.BackupManager
+import com.pingpang.app.ui.components.AppCard
+import com.pingpang.app.ui.components.TnumText
+import com.pingpang.app.ui.theme.PingPangColors
 import com.pingpang.app.update.UpdateChecker
 import com.pingpang.app.update.UpdateInstaller
 import kotlinx.coroutines.launch
@@ -57,16 +70,23 @@ private sealed interface UpdateState {
 }
 
 /**
- * 我的（F11/F12/F13）：检查更新、技术特长、对手档案、AI 配置入口、备份导出、关于。
+ * Tab 4 ·「我」（修复小屏滚动裁切 + 极简分组卡片 + 洞察/AI顾问/手机互传/完整备份与旧版恢复/安全AI设置/更新）。
  */
 @Composable
 fun MineScreen(
+    onOpenInsights: () -> Unit,
+    onOpenCoach: () -> Unit,
+    onOpenTransfer: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenSkills: () -> Unit,
-    onOpenOpponents: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val db = (context.applicationContext as PingPangApp).database
+
+    val sessions by db.trainingSessionDao().observeAll().collectAsState(initial = emptyList())
+    val matches by db.matchRecordDao().observeAll().collectAsState(initial = emptyList())
+    val latestRating by db.ratingHistoryDao().observeLatest().collectAsState(initial = null)
+
     var state by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
     var backupProgress by remember { mutableStateOf<String?>(null) }
 
@@ -76,17 +96,14 @@ fun MineScreen(
         AppPrefs.setLastCheckTime(context, System.currentTimeMillis())
         scope.launch {
             val info = UpdateChecker.fetchVersion()
-            if (info == null) {
-                state = UpdateState.Failed("网络错误或版本信息不存在")
-            } else if (UpdateChecker.hasNewVersion(info, BuildConfig.VERSION_CODE)) {
-                state = UpdateState.Available(info)
-            } else {
-                state = UpdateState.UpToDate
+            state = when {
+                info == null -> UpdateState.Failed("网络错误或版本信息暂不可用")
+                UpdateChecker.hasNewVersion(info, BuildConfig.VERSION_CODE) -> UpdateState.Available(info)
+                else -> UpdateState.UpToDate
             }
         }
     }
 
-    // 启动自动检查（PRD §10.2）：24h 内最多 1 次，失败静默
     LaunchedEffect(Unit) {
         val last = AppPrefs.lastCheckTime(context)
         if (state == UpdateState.Idle && System.currentTimeMillis() - last > 24 * 60 * 60 * 1000L) {
@@ -94,23 +111,21 @@ fun MineScreen(
         }
     }
 
-    // 备份：SAF 选择保存位置
-    val backupLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/zip")
-    ) { uri ->
+    val backupExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) {
-            backupProgress = "正在打包…"
+            backupProgress = "正在打包全部数据（含照片与视频）…"
             scope.launch {
                 try {
                     val count = BackupManager.export(
-                        context,
-                        uri,
-                        onProgress = { done, t -> backupProgress = "正在打包… $done/$t" },
+                        context = context,
+                        uri = uri,
+                        onProgress = { d, t -> backupProgress = "正在打包… $d/$t" },
                         versionName = BuildConfig.VERSION_NAME,
                         versionCode = BuildConfig.VERSION_CODE,
+                        includeVideos = true,
                     )
                     backupProgress = null
-                    Toast.makeText(context, "备份完成（$count 个文件）", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "完整备份成功（$count 个文件，不含密钥）", Toast.LENGTH_SHORT).show()
                 } catch (e: Exception) {
                     backupProgress = null
                     Toast.makeText(context, "备份失败：${e.message}", Toast.LENGTH_SHORT).show()
@@ -119,179 +134,162 @@ fun MineScreen(
         }
     }
 
-    Column(
-        Modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("我的", style = MaterialTheme.typography.headlineSmall)
-
-        // ---------- 版本与更新 ----------
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Build, contentDescription = null)
-                    Text(
-                        "当前版本 ${BuildConfig.VERSION_NAME}",
-                        modifier = Modifier.padding(start = 8.dp),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                }
-
-                when (val s = state) {
-                    is UpdateState.Idle -> Unit
-                    is UpdateState.Checking -> Text("正在检查更新…")
-                    is UpdateState.UpToDate -> Text("已是最新版本")
-                    is UpdateState.Available -> Text("发现新版本 ${s.info.versionName}")
-                    is UpdateState.Downloading -> Column {
-                        Text("正在下载更新… ${s.percent}%")
-                        LinearProgressIndicator(
-                            progress = { s.percent / 100f },
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                        )
-                    }
-                    is UpdateState.Installing -> Text("下载完成，正在启动安装…")
-                    is UpdateState.Failed -> Text("检查更新失败：${s.reason}")
-                }
-
-                Button(
-                    onClick = { checkUpdate() },
-                    enabled = state !is UpdateState.Checking &&
-                        state !is UpdateState.Downloading &&
-                        state !is UpdateState.Installing,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("检查更新（GitHub）")
+    val backupImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            backupProgress = "正在兼容恢复数据包…"
+            scope.launch {
+                try {
+                    val res = BackupManager.importFromUri(context, uri, BackupManager.RestoreMode.MERGE) { backupProgress = it }
+                    backupProgress = null
+                    Toast.makeText(
+                        context,
+                        "合并恢复完成：新增训练 ${res.sessionsAdded} 条、视频 ${res.videosAdded} 段",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } catch (e: Exception) {
+                    backupProgress = null
+                    Toast.makeText(context, "恢复失败：${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
         }
-
-        // ---------- 技术特长与对手档案 ----------
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.EmojiEvents, contentDescription = null)
-                    Text(
-                        "技战术档案",
-                        modifier = Modifier.padding(start = 8.dp),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                }
-                OutlinedButton(onClick = onOpenSkills, modifier = Modifier.fillMaxWidth()) {
-                    Text("我的技术特长")
-                }
-                OutlinedButton(onClick = onOpenOpponents, modifier = Modifier.fillMaxWidth()) {
-                    Text("对手档案（特长 + 执行反馈 + AI 应对）")
-                }
-            }
-        }
-
-        // ---------- AI 设置 ----------
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Settings, contentDescription = null)
-                    Text(
-                        "AI 设置（制定计划 / 复盘 / 战术建议）",
-                        modifier = Modifier.padding(start = 8.dp),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                }
-                Text(
-                    "当前模型：${AppPrefs.currentAiLabel(context)}",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                OutlinedButton(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) {
-                    Text("配置 AI")
-                }
-            }
-        }
-
-        // ---------- 备份 ----------
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Storage, contentDescription = null)
-                    Text(
-                        "数据备份",
-                        modifier = Modifier.padding(start = 8.dp),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                }
-                Text(
-                    backupProgress ?: "导出数据库 + 视频为 zip，可存网盘 / Documents 防丢失",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                OutlinedButton(
-                    onClick = { backupLauncher.launch(BackupManager.suggestFileName()) },
-                    enabled = backupProgress == null,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("一键导出备份")
-                }
-            }
-        }
-
-        // ---------- 关于 ----------
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Info, contentDescription = null)
-                    Text("关于", modifier = Modifier.padding(start = 8.dp), style = MaterialTheme.typography.titleMedium)
-                }
-                Text("乒乓训练助手 · 数据全部本地存储 · 无账号体系", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/wacilimonster-source/pingpang"))
-                    context.startActivity(intent)
-                }) {
-                    Text("GitHub 仓库")
-                }
-            }
-        }
-
-        HorizontalDivider()
-        Text("更新与备份说明", style = MaterialTheme.typography.bodySmall)
-        Text(
-            "更新：App 从 GitHub raw 读取 version.txt，versionCode 高于本机时提示下载安装。\n" +
-                "发版：修改版本号 → 构建 APK 上传仓库 → 更新 version.txt → 推送 GitHub。",
-            style = MaterialTheme.typography.bodySmall,
-        )
     }
 
-    // ---------- 更新确认 ----------
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text("我", style = MaterialTheme.typography.headlineSmall)
+
+        // 数据洞察总览入口卡
+        AppCard(onClick = onOpenInsights, contentPadding = PaddingValues(18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.BarChart, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                Text("数据洞察", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column {
+                    TnumText("${sessions.size}", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+                    Text("训练次数", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Column {
+                    TnumText("${matches.size}", style = MaterialTheme.typography.titleLarge)
+                    Text("比赛场次", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Column {
+                    TnumText("${latestRating?.scoreAfter ?: 1400}", style = MaterialTheme.typography.titleLarge, color = PingPangColors.BallOrange)
+                    Text("本地自评", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        // 核心功能分组卡
+        AppCard(contentPadding = PaddingValues(vertical = 4.dp, horizontal = 14.dp)) {
+            MineRow(
+                icon = Icons.Filled.AutoAwesome,
+                tint = PingPangColors.BallOrange,
+                title = "AI 训练顾问",
+                subtitle = "注入本地训练上下文的多轮私人教练",
+                onClick = onOpenCoach,
+            )
+            MineRow(
+                icon = Icons.Filled.Devices,
+                tint = MaterialTheme.colorScheme.primary,
+                title = "手机互传数据",
+                subtitle = "同 Wi-Fi 扫码极速直传 / 换机包，支持智能合并去重",
+                onClick = onOpenTransfer,
+            )
+            MineRow(
+                icon = Icons.Filled.Key,
+                tint = PingPangColors.JadeGreen,
+                title = "AI 设置（本地加密密钥）",
+                subtitle = "当前模型：${AppPrefs.currentAiLabel(context)}",
+                onClick = onOpenSettings,
+            )
+        }
+
+        // 本地备份与低版本恢复
+        AppCard(contentPadding = PaddingValues(vertical = 4.dp, horizontal = 14.dp)) {
+            MineRow(
+                icon = Icons.Filled.Storage,
+                tint = MaterialTheme.colorScheme.primary,
+                title = "导出完整本地备份",
+                subtitle = backupProgress ?: "打包数据库 + 视频 + 照片 + 截图（绝不含 API Key）",
+                onClick = { if (backupProgress == null) backupExportLauncher.launch(BackupManager.suggestFileName()) },
+            )
+            MineRow(
+                icon = Icons.Filled.CloudDownload,
+                tint = MaterialTheme.colorScheme.secondary,
+                title = "导入 / 恢复历史备份包",
+                subtitle = "兼容 v0.01~v0.05 所有旧版 zip，智能去重合并",
+                onClick = {
+                    if (backupProgress == null) {
+                        backupImportLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                    }
+                },
+            )
+        }
+
+        // 版本与更新
+        AppCard(contentPadding = PaddingValues(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("版本 v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.titleSmall)
+                    val statusMsg = when (val s = state) {
+                        UpdateState.Idle -> "纯本地存储 · 无账号 · 无云上传"
+                        UpdateState.Checking -> "正在检查 GitHub 更新…"
+                        UpdateState.UpToDate -> "已是最新版本 ✓"
+                        is UpdateState.Available -> "发现新版本 v${s.info.versionName}"
+                        is UpdateState.Downloading -> "正在下载更新… ${s.percent}%"
+                        UpdateState.Installing -> "下载完成，正在拉起系统安装器…"
+                        is UpdateState.Failed -> "检查失败：${s.reason}"
+                    }
+                    Text(statusMsg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(onClick = { checkUpdate() }) { Text("检查更新") }
+            }
+            val dl = state as? UpdateState.Downloading
+            if (dl != null) {
+                LinearProgressIndicator(progress = { dl.percent / 100f }, modifier = Modifier.fillMaxWidth())
+            }
+            TextButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/wacilimonster-source/pingpang")))
+                    }
+                },
+                contentPadding = PaddingValues(0.dp),
+            ) { Text("查看 GitHub 仓库 ›", style = MaterialTheme.typography.labelMedium) }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+
     val available = (state as? UpdateState.Available)?.info
     if (available != null) {
         AlertDialog(
             onDismissRequest = { state = UpdateState.Idle },
-            title = { Text("发现新版本 ${available.versionName}") },
-            text = {
-                Column {
-                    Text("更新说明：")
-                    Text(available.updateMessage.ifBlank { "（无说明）" }, style = MaterialTheme.typography.bodySmall)
-                }
-            },
+            title = { Text("发现新版本 v${available.versionName}") },
+            text = { Text(available.updateMessage.ifBlank { "有新的改进版本可供安装。" }, style = MaterialTheme.typography.bodySmall) },
             confirmButton = {
                 TextButton(onClick = {
                     state = UpdateState.Downloading(0)
                     scope.launch {
                         try {
-                            val pm = context.packageManager
-                            if (android.os.Build.VERSION.SDK_INT >= 26 && !pm.canRequestPackageInstalls()) {
+                            if (android.os.Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
                                 UpdateInstaller.openInstallPermissionSettings(context, context.packageName)
                                 state = UpdateState.Idle
-                                Toast.makeText(
-                                    context,
-                                    "请先在系统设置中允许本应用安装未知应用，再重新点击检查更新",
-                                    Toast.LENGTH_LONG,
-                                ).show()
+                                Toast.makeText(context, "请允许安装未知应用后再点检查更新", Toast.LENGTH_LONG).show()
                                 return@launch
                             }
                             val fileName = available.apkDownloadUrl.substringAfterLast('/').ifBlank { "pingpang.apk" }
-                            val apk = UpdateInstaller.downloadApk(
-                                context,
-                                available.apkDownloadUrl,
-                                fileName,
-                                { p -> state = UpdateState.Downloading(p) },
-                            )
+                            val apk = UpdateInstaller.downloadApk(context, available.apkDownloadUrl, fileName) { p ->
+                                state = UpdateState.Downloading(p)
+                            }
                             state = UpdateState.Installing
                             UpdateInstaller.installApk(context, apk)
                             state = UpdateState.Idle
@@ -301,9 +299,32 @@ fun MineScreen(
                     }
                 }) { Text("立即更新") }
             },
-            dismissButton = {
-                TextButton(onClick = { state = UpdateState.Idle }) { Text("稍后再说") }
-            },
+            dismissButton = { TextButton(onClick = { state = UpdateState.Idle }) { Text("稍后") } },
         )
+    }
+}
+
+@Composable
+private fun MineRow(
+    icon: ImageVector,
+    tint: Color,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
     }
 }

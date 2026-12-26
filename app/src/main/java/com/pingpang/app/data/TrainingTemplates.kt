@@ -1,6 +1,6 @@
 package com.pingpang.app.data
 
-/** 训练模板库（MVP 内置，见 PRD F05） */
+/** 训练模板库 & 乒乓球原生标签常量 */
 object TrainingTemplates {
 
     data class Template(
@@ -31,6 +31,47 @@ object TrainingTemplates {
         Template("SERVE_RECEIVE", "接发球挑打/拧拉", 0),
     )
 
+    /** 乒乓球 5 档稳定度快选（一秒点选，免键盘） */
+    val stabilityTiers: List<Pair<String, Int>> = listOf(
+        "散 50%" to 50,
+        "一般 65%" to 65,
+        "较稳 75%" to 75,
+        "很稳 85%" to 85,
+        "拉满 95%" to 95,
+    )
+
+    /** 常用对手打法类型标签（多选） */
+    val opponentStyleTags: List<String> = listOf(
+        "左撇子", "横板弧圈", "直板快攻", "削球", "长胶", "生胶", "正胶", "发球怪", "防守反击"
+    )
+
+    /** 比赛定性复盘标签（30 秒极速点选） */
+    val matchReasonTags: List<String> = listOf(
+        "发抢奏效", "发抢失误", "接发吃转", "台内冒高", "正手拉丢",
+        "反手扛不住", "相持占优", "关键分手紧", "不适应颗粒/削球", "步法跟不上"
+    )
+
+    /** 常用视频动作标签 */
+    val videoQuickTags: List<String> = listOf(
+        "正手弧圈", "反手拧拉", "反手拨/拉", "发球", "接发摆短", "步法摆速", "比赛实战"
+    )
+
+    /** 技术档案分类 */
+    val skillCategories: List<String> = listOf("正手", "反手", "发球", "接发球", "台内", "步法", "特长")
+
+    /** 技术档案角色 */
+    val skillRoles: List<Pair<String, String>> = listOf(
+        "STRENGTH" to "特长武器",
+        "PRACTICE" to "当前主练",
+        "WEAKNESS" to "明显短板",
+    )
+
+    fun roleLabel(role: String): String = when (role) {
+        "STRENGTH" -> "武器"
+        "WEAKNESS" -> "短板"
+        else -> "主练"
+    }
+
     fun typeLabel(type: String): String = when (type) {
         "MULTI_BALL" -> "多球"
         "SINGLE_BALL" -> "单球"
@@ -38,7 +79,6 @@ object TrainingTemplates {
         else -> type
     }
 
-    /** 训练完成状态文案（统一映射，避免各处重复硬编码） */
     fun completedLabel(completed: String): String = when (completed) {
         "DONE" -> "已完成"
         "PARTIAL" -> "部分完成"

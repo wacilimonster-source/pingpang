@@ -4,50 +4,71 @@ import android.media.MediaMetadataRetriever
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pingpang.app.PingPangApp
 import com.pingpang.app.data.DataCleaner
+import com.pingpang.app.data.JsonUtils
+import com.pingpang.app.data.TrainingTemplates
 import com.pingpang.app.data.VideoThumbnailer
 import com.pingpang.app.data.model.VideoClip
 import com.pingpang.app.ui.common.PingPangViewModelFactory
+import com.pingpang.app.ui.components.EmptyStateCard
+import com.pingpang.app.ui.components.SegmentedPill
+import com.pingpang.app.ui.theme.PingPangColors
 import com.pingpang.app.util.LocalImage
 import com.pingpang.app.util.MediaHelper
 import kotlinx.coroutines.Dispatchers
@@ -56,13 +77,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * 视频库（F08）：网格展示、相册导入、录制入口、比对入口。
+ * Tab 2 ·「影」视频库（我的/参考分区 + 易读标题/标签编辑 + 悬浮进入比对工作台）。
  */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun VideoLibScreen(
     onOpenVideo: (Long) -> Unit,
-    onRecord: () -> Unit,
+    onRecord: (mode: String) -> Unit,
     onCompare: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -72,80 +92,82 @@ fun VideoLibScreen(
 
     val vm: VideoViewModel = viewModel(factory = PingPangViewModelFactory(videoClipDao = dao))
     val clips by vm.clips.collectAsState(initial = emptyList())
+
+    var tabIndex by remember { mutableIntStateOf(0) } // 0 = 我的, 1 = 参考
     var importing by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
     var tagFilter by remember { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<VideoClip?>(null) }
+    var editTarget by remember { mutableStateOf<VideoClip?>(null) }
 
-    // 标签聚合（来自 videosJson），用于筛选
-    val allTags = remember(clips) {
-        clips.flatMap { com.pingpang.app.data.JsonUtils.stringToList(it.tagsJson) }
-            .distinct().sorted()
+    val myCount = remember(clips) { clips.count { !it.isReference } }
+    val refCount = remember(clips) { clips.count { it.isReference } }
+
+    val tabClips = remember(clips, tabIndex) {
+        clips.filter { if (tabIndex == 0) !it.isReference else it.isReference }
     }
-    // 搜索：文件名、日期、来源、时长秒
-    val visibleClips = remember(clips, query, tagFilter) {
-        clips.filter { c ->
-            (tagFilter == null || tagFilter in com.pingpang.app.data.JsonUtils.stringToList(c.tagsJson)) &&
-                (query.isBlank() ||
-                    query in c.date ||
-                    query in (c.durationMs / 1000).toString() ||
-                    query in if (c.source == "RECORDED") "录制" else "导入")
-        }
+    val allTags = remember(tabClips) {
+        tabClips.flatMap { JsonUtils.stringToList(it.tagsJson) }.distinct().sorted()
+    }
+    val visibleClips = remember(tabClips, tagFilter) {
+        tabClips.filter { c -> tagFilter == null || tagFilter in JsonUtils.stringToList(c.tagsJson) }
     }
 
-    val importer = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetMultipleContents()
-    ) { uris ->
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         importing = true
+        val asReference = (tabIndex == 1)
         scope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    // 存储空间检查（PRD §4.4）：不足则中止导入
+                val skip = withContext(Dispatchers.IO) {
                     if (!MediaHelper.ensureStorage(context, 100L * 1024 * 1024)) {
-                        throw IllegalStateException("存储空间不足，请清理后再导入")
+                        throw IllegalStateException("存储空间不足")
                     }
-                    // 重复导入检测：同名文件且大小一致视为重复，自动跳过
                     val existing = dao.all()
                     var skipped = 0
                     uris.forEach { uri ->
                         val path = MediaHelper.copyToInternal(context, uri, "videos") ?: return@forEach
-                        val isDuplicate = existing.any { e ->
+                        val isDup = existing.any { e ->
                             MediaHelper.copiedName(e.filePath) == MediaHelper.copiedName(path) &&
                                 File(e.filePath).length() == File(path).length()
                         }
-                        if (isDuplicate) {
+                        if (isDup) {
                             File(path).delete()
                             skipped++
                             return@forEach
                         }
-                        val duration = try {
+                        var duration = 0L
+                        var fps = 30f
+                        runCatching {
                             val r = MediaMetadataRetriever()
                             r.setDataSource(path)
-                            val d = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                            duration = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                            val frames = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toFloatOrNull()
+                            if (frames != null && duration > 0) fps = (frames * 1000f / duration).coerceIn(15f, 240f)
                             r.release()
-                            d
-                        } catch (e: Exception) { 0L }
+                        }
                         val thumb = VideoThumbnailer.generate(context, path)
+                        val cleanTitle = MediaHelper.copiedName(path).substringBeforeLast('.')
                         dao.insert(
                             VideoClip(
                                 filePath = path,
                                 date = java.time.LocalDate.now().toString(),
                                 source = "IMPORTED",
-                                tagsJson = "[]",
+                                tagsJson = if (asReference) JsonUtils.listToString(listOf("参考标准")) else "[]",
                                 durationMs = duration,
                                 thumbPath = thumb,
+                                title = cleanTitle,
+                                isReference = asReference,
+                                fps = fps,
                             )
                         )
                     }
                     skipped
-                }.let { skip ->
-                    if (skip > 0) {
-                        Toast.makeText(context, "导入完成（跳过 $skip 个重复）", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(context, "导入完成", Toast.LENGTH_SHORT).show()
-                    }
                 }
+                Toast.makeText(
+                    context,
+                    if (skip > 0) "导入完成（跳过 $skip 个重复）" else "导入完成",
+                    Toast.LENGTH_SHORT,
+                ).show()
             } catch (e: Exception) {
                 Toast.makeText(context, "导入失败：${e.message}", Toast.LENGTH_SHORT).show()
             } finally {
@@ -154,120 +176,167 @@ fun VideoLibScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("视频库", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-            OutlinedButton(onClick = onCompare) { Text("比对工作台") }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { importer.launch("video/*") }, modifier = Modifier.weight(1f)) {
-                Text(if (importing) "导入中…" else "从相册导入")
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("动作影像", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                IconButton(onClick = { importer.launch("video/*") }, enabled = !importing) {
+                    Icon(Icons.Filled.FileUpload, contentDescription = "导入视频")
+                }
+                IconButton(onClick = { onRecord("record") }) {
+                    Icon(Icons.Filled.Videocam, contentDescription = "拍摄/延迟回看", tint = PingPangColors.BallOrange)
+                }
             }
-            OutlinedButton(onClick = onRecord, modifier = Modifier.weight(1f)) { Text("录制视频") }
-        }
 
-        // 搜索 + 标签筛选（PRD F08：关键词搜索 + 标签筛选）
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            label = { Text("搜索：日期 / 来源 / 时长") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        if (allTags.isNotEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = tagFilter == null,
-                    onClick = { tagFilter = null },
-                    label = { Text("全部") },
+            SegmentedPill(
+                options = listOf("我的 ($myCount)", "参考 ($refCount)"),
+                selectedIndex = tabIndex,
+                onSelect = { tabIndex = it; tagFilter = null },
+            )
+
+            if (allTags.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(selected = tagFilter == null, onClick = { tagFilter = null }, label = { Text("全部") })
+                    }
+                    items(allTags) { tag ->
+                        FilterChip(selected = tagFilter == tag, onClick = { tagFilter = tag }, label = { Text(tag) })
+                    }
+                }
+            }
+
+            if (visibleClips.isEmpty()) {
+                EmptyStateCard(
+                    title = if (tabIndex == 0) "还没有训练视频" else "还没有参考视频",
+                    subtitle = if (tabIndex == 0) "点右上角拍摄或导入，支持 60fps 录像、延迟回看与动作并排比对"
+                    else "导入职业选手或教学视频到「参考」区，方便与自己的动作并排逐帧对照",
+                    actionLabel = if (tabIndex == 0) "去拍摄 / 延迟回看 →" else "从相册导入参考视频 →",
+                    onAction = { if (tabIndex == 0) onRecord("record") else importer.launch("video/*") },
                 )
-                allTags.forEach { tag ->
-                    FilterChip(selected = tagFilter == tag, onClick = { tagFilter = tag }, label = { Text(tag) })
-                }
-            }
-        }
-
-        if (clips.isEmpty()) {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text("视频库为空")
-                    Text("导入训练/教学视频后，可慢放回放并与他人动作并排比对", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        } else if (visibleClips.isEmpty()) {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text("没有匹配的视频")
-                    Text("换个关键词或清除筛选条件试试", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(visibleClips, key = { it.id }) { clip: VideoClip ->
-                    Card(
-                        onClick = { onOpenVideo(clip.id) },
-                        modifier = Modifier.aspectRatio(1f),
-                    ) {
-                        Box(Modifier.fillMaxSize()) {
-                            if (clip.thumbPath != null) {
-                                LocalImage(path = clip.thumbPath, modifier = Modifier.fillMaxSize(), contentDescription = null)
-                            }
-                            Text(
-                                (clip.durationMs / 1000).toString() + "s",
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.align(Alignment.BottomStart).padding(4.dp),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                            // 卡片右上角删除按钮：点击弹出删除选项
-                            IconButton(
-                                onClick = { deleteTarget = clip },
-                                modifier = Modifier.align(Alignment.TopEnd).size(28.dp),
-                            ) {
-                                Icon(
-                                    Icons.Filled.Delete,
-                                    contentDescription = "删除",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 84.dp),
+                ) {
+                    items(visibleClips, key = { it.id }) { clip ->
+                        VideoGridItem(
+                            clip = clip,
+                            onClick = { onOpenVideo(clip.id) },
+                            onEdit = { editTarget = clip },
+                            onToggleReference = {
+                                scope.launch { dao.update(clip.copy(isReference = !clip.isReference)) }
+                            },
+                            onDelete = { deleteTarget = clip },
+                        )
                     }
                 }
             }
         }
+
+        // 悬浮主按钮：直达沉浸动作比对工作台
+        FloatingActionButton(
+            onClick = onCompare,
+            containerColor = PingPangColors.TableBlue,
+            contentColor = Color.White,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(20.dp),
+        ) {
+            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Compare, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("动作比对", style = MaterialTheme.typography.labelLarge)
+            }
+        }
     }
 
-    // 删除选项对话框：仅从记录删除（保留本地文件） / 连同原始文件删除
+    // 标题与标签编辑对话框
+    editTarget?.let { clip ->
+        var title by remember(clip.id) { mutableStateOf(clip.title) }
+        var tags by remember(clip.id) { mutableStateOf(JsonUtils.stringToList(clip.tagsJson).toSet()) }
+        var isRef by remember(clip.id) { mutableStateOf(clip.isReference) }
+        AlertDialog(
+            onDismissRequest = { editTarget = null },
+            title = { Text("整理视频信息") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("动作名称（如：反手拧拉）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("标签", style = MaterialTheme.typography.labelMedium)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(TrainingTemplates.videoQuickTags) { t ->
+                            FilterChip(
+                                selected = t in tags,
+                                onClick = { tags = if (t in tags) tags - t else tags + t },
+                                label = { Text(t) },
+                            )
+                        }
+                    }
+                    FilterChip(
+                        selected = isRef,
+                        onClick = { isRef = !isRef },
+                        label = { Text(if (isRef) "✓ 归类为参考/教学视频" else "归类为参考/教学视频") },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        dao.update(
+                            clip.copy(
+                                title = title.trim(),
+                                tagsJson = JsonUtils.listToString(tags.toList()),
+                                isReference = isRef,
+                            )
+                        )
+                        editTarget = null
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { editTarget = null }) { Text("取消") } },
+        )
+    }
+
     deleteTarget?.let { clip ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("删除视频？") },
             text = { Text("选择删除方式：") },
             confirmButton = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Button(
                         onClick = {
                             scope.launch {
-                                // 仅从 App 记录删除：本地文件保留
                                 dao.delete(clip)
                                 deleteTarget = null
-                                Toast.makeText(context, "已从记录删除（本地文件保留）", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "已从记录删除（文件保留）", Toast.LENGTH_SHORT).show()
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("仅从记录删除（保留本地文件）")
-                    }
+                    ) { Text("仅从记录删除") }
                     Button(
                         onClick = {
                             scope.launch {
-                                // 连同原始文件删除（并清理引用与缩略图）
                                 withContext(Dispatchers.IO) {
                                     DataCleaner.removeVideoRefs(db, clip.id)
+                                    db.rallyClipDao().deleteForVideo(clip.id)
                                     File(clip.filePath).delete()
                                     clip.thumbPath?.let { File(it).delete() }
                                 }
@@ -277,14 +346,74 @@ fun VideoLibScreen(
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("连同原始文件一起删除")
-                    }
-                    TextButton(onClick = { deleteTarget = null }, modifier = Modifier.fillMaxWidth()) {
-                        Text("取消")
-                    }
+                    ) { Text("连同原始文件一起删除") }
+                    TextButton(onClick = { deleteTarget = null }, modifier = Modifier.fillMaxWidth()) { Text("取消") }
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun VideoGridItem(
+    clip: VideoClip,
+    onClick: () -> Unit,
+    onEdit: () -> Unit,
+    onToggleReference: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val firstTag = JsonUtils.stringToList(clip.tagsJson).firstOrNull()
+    val displayTitle = clip.title.ifBlank { firstTag ?: "${clip.date} 录像" }
+
+    Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.aspectRatio(1.25f),
+    ) {
+        Box(Modifier.fillMaxSize().background(Color(0xFF111827))) {
+            if (clip.thumbPath != null) {
+                LocalImage(path = clip.thumbPath, modifier = Modifier.fillMaxSize())
+            }
+            // 底部柔和渐变保证标题绝对可读
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))))
+            )
+            Column(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp),
+            ) {
+                Text(
+                    displayTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "${clip.date} · ${clip.durationMs / 1000}s",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.78f),
+                )
+            }
+            Box(Modifier.align(Alignment.TopEnd)) {
+                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "更多", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(text = { Text("编辑标题与标签") }, onClick = { menuExpanded = false; onEdit() })
+                    DropdownMenuItem(
+                        text = { Text(if (clip.isReference) "移回「我的」" else "移至「参考」") },
+                        onClick = { menuExpanded = false; onToggleReference() },
+                    )
+                    DropdownMenuItem(text = { Text("删除") }, onClick = { menuExpanded = false; onDelete() })
+                }
+            }
+        }
     }
 }

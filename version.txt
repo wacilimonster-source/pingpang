@@ -1,6 +1,6 @@
 {
-  "versionCode": 5,
-  "versionName": "0.04",
-  "updateMessage": "v0.04：修复停止录制后闪退（改用 Recording.stop() 优雅停止，不再强拆相机）；录制界面按钮改为底部单行布局（录制居中、返回与切换镜头分居左右），减少对画面的遮挡；录制/停止中禁用镜头切换。",
-  "apkDownloadUrl": "https://raw.githubusercontent.com/wacilimonster-source/pingpang/main/0.04/pingpang_v0.04.apk"
+  "versionCode": 6,
+  "versionName": "0.05",
+  "updateMessage": "v0.05 (v3.0 全功能极简 MVP)：1.取消 API Key 明文内置，改为本机 Android Keystore 加密存储并支持一键服务商预设；2.重构极简 4 Tab 球馆精密风界面（练/影/战/我）；3.新增练前 Cue、免手语音间歇计时、30秒乒乓原生打卡、AI周检讨写回、AI顾问；4.旗舰比对台升级 TextureView、独立缩放不遮挡、一键水平镜像、声波寻峰+触球偏移同步、直线/三点量角标注与合图截图；拍摄新增环形缓冲延迟回看与拍完轻命名；5.新增比赛极速记录与离线自评分、对手局间3行小抄、统一技术卡与动作进化对比、器材胶皮服役小时数追踪；6.支持 v0.01~v0.04 全版本无损迁移与旧备份兼容，新增同 Wi-Fi 扫码/换机包手机极简互传（智能去重合并）。",
+  "apkDownloadUrl": "https://raw.githubusercontent.com/wacilimonster-source/pingpang/main/0.05/pingpang_v0.05.apk"
 }
