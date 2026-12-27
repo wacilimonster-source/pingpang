@@ -4,7 +4,9 @@ import com.pingpang.app.data.JsonUtils
 import com.pingpang.app.data.LanTransfer
 import com.pingpang.app.data.ReferenceVideoSeeder
 import com.pingpang.app.data.TrainingTemplates
+import com.pingpang.app.update.UpdateChecker
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -106,6 +108,27 @@ class CoreFeaturesTest {
 
         val clean = "本周完成 5 次单球与 2 场实战，摆短更贴网。"
         assertEquals(clean, JsonUtils.sanitizeLegacyRatingText(clean))
+    }
+
+    @Test
+    fun updateSourcesPreferChinaAndFallbackToGithub() {
+        assertTrue(UpdateChecker.SOURCES.size >= 5)
+        // 所有前置源均为国内/CDN 加速源，最后一个才是 GitHub 官方兜底源
+        assertTrue(UpdateChecker.SOURCES.dropLast(1).all { it.isChinaMirror })
+        assertFalse(UpdateChecker.SOURCES.last().isChinaMirror)
+        assertTrue(UpdateChecker.SOURCES.last().buildUrl("version.txt").startsWith("https://raw.githubusercontent.com/"))
+
+        val rawUrl = "https://raw.githubusercontent.com/wacilimonster-source/pingpang/main/0.08/pingpang_v0.08.apk"
+        val proxyUrl = "https://gh-proxy.com/$rawUrl"
+        val jsdUrl = "https://gcore.jsdelivr.net/gh/wacilimonster-source/pingpang@main/0.08/pingpang_v0.08.apk"
+        assertEquals("0.08/pingpang_v0.08.apk", UpdateChecker.extractRepoRelativePath(rawUrl))
+        assertEquals("0.08/pingpang_v0.08.apk", UpdateChecker.extractRepoRelativePath(proxyUrl))
+        assertEquals("0.08/pingpang_v0.08.apk", UpdateChecker.extractRepoRelativePath(jsdUrl))
+
+        val candidates = UpdateChecker.buildCandidateDownloadUrls(rawUrl, preferredSourceIndex = 2)
+        assertEquals(UpdateChecker.SOURCES.size, candidates.size)
+        assertEquals(UpdateChecker.SOURCES[2].name, candidates.first().first)
+        assertEquals(rawUrl, candidates.last().second)
     }
 
     @Test

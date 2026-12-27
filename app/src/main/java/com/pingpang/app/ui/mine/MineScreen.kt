@@ -67,10 +67,10 @@ import kotlinx.coroutines.launch
 
 private sealed interface UpdateState {
     data object Idle : UpdateState
-    data object Checking : UpdateState
-    data object UpToDate : UpdateState
+    data class Checking(val sourceName: String = "") : UpdateState
+    data class UpToDate(val sourceName: String = "") : UpdateState
     data class Available(val info: UpdateChecker.VersionInfo) : UpdateState
-    data class Downloading(val percent: Int) : UpdateState
+    data class Downloading(val percent: Int, val sourceName: String = "") : UpdateState
     data object Installing : UpdateState
     data class Failed(val reason: String) : UpdateState
 }
@@ -101,14 +101,16 @@ fun MineScreen(
 
     fun checkUpdate() {
         if (state is UpdateState.Checking || state is UpdateState.Downloading || state is UpdateState.Installing) return
-        state = UpdateState.Checking
+        state = UpdateState.Checking("国内加速源")
         AppPrefs.setLastCheckTime(context, System.currentTimeMillis())
         scope.launch {
-            val info = UpdateChecker.fetchVersion()
+            val info = UpdateChecker.fetchVersion(
+                onTryingSource = { name -> state = UpdateState.Checking(name) }
+            )
             state = when {
-                info == null -> UpdateState.Failed("网络错误或版本信息暂不可用")
+                info == null -> UpdateState.Failed("全部国内源及 GitHub 源均暂不可达，请稍后重试")
                 UpdateChecker.hasNewVersion(info, BuildConfig.VERSION_CODE) -> UpdateState.Available(info)
-                else -> UpdateState.UpToDate
+                else -> UpdateState.UpToDate(info.sourceName)
             }
         }
     }
@@ -276,11 +278,11 @@ fun MineScreen(
                 Column(Modifier.weight(1f)) {
                     Text("版本 v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.titleSmall)
                     val statusMsg = when (val s = state) {
-                        UpdateState.Idle -> "纯本地存储 · 无账号 · 无云上传"
-                        UpdateState.Checking -> "正在检查 GitHub 更新…"
-                        UpdateState.UpToDate -> "已是最新版本 ✓"
+                        UpdateState.Idle -> "纯本地存储 · 无账号 · 国内多源优先更新"
+                        is UpdateState.Checking -> if (s.sourceName.isNotBlank()) "正在检查更新（${s.sourceName}）…" else "正在检查更新…"
+                        is UpdateState.UpToDate -> if (s.sourceName.isNotBlank()) "已是最新版本 ✓（${s.sourceName}）" else "已是最新版本 ✓"
                         is UpdateState.Available -> "发现新版本 v${s.info.versionName}"
-                        is UpdateState.Downloading -> "正在下载更新… ${s.percent}%"
+                        is UpdateState.Downloading -> if (s.sourceName.isNotBlank()) "正在从 ${s.sourceName} 下载… ${s.percent}%" else "正在下载更新… ${s.percent}%"
                         UpdateState.Installing -> "下载完成，正在拉起系统安装器…"
                         is UpdateState.Failed -> "检查失败：${s.reason}"
                     }
@@ -309,10 +311,29 @@ fun MineScreen(
         AlertDialog(
             onDismissRequest = { state = UpdateState.Idle },
             title = { Text("发现新版本 v${available.versionName}") },
-            text = { Text(available.updateMessage.ifBlank { "有新的改进版本可供安装。" }, style = MaterialTheme.typography.bodySmall) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (available.sourceName.isNotBlank()) {
+                        Text(
+                            "优先通道：${available.sourceName}（失败自动切换备用源）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        available.updateMessage.ifBlank { "有新的改进版本可供安装。" },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
-                    state = UpdateState.Downloading(0)
+                    val candidates = UpdateChecker.buildCandidateDownloadUrls(
+                        apkDownloadUrl = available.apkDownloadUrl,
+                        preferredSourceIndex = available.sourceIndex,
+                    )
+                    var currentSource = candidates.firstOrNull()?.first.orEmpty()
+                    state = UpdateState.Downloading(0, currentSource)
                     scope.launch {
                         try {
                             if (android.os.Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
@@ -322,9 +343,18 @@ fun MineScreen(
                                 return@launch
                             }
                             val fileName = available.apkDownloadUrl.substringAfterLast('/').ifBlank { "pingpang.apk" }
-                            val apk = UpdateInstaller.downloadApk(context, available.apkDownloadUrl, fileName) { p ->
-                                state = UpdateState.Downloading(p)
-                            }
+                            val apk = UpdateInstaller.downloadApkWithFallback(
+                                context = context,
+                                candidates = candidates,
+                                fileName = fileName,
+                                onSourceSwitch = { src ->
+                                    currentSource = src
+                                    state = UpdateState.Downloading(0, src)
+                                },
+                                onProgress = { p ->
+                                    state = UpdateState.Downloading(p, currentSource)
+                                },
+                            )
                             state = UpdateState.Installing
                             UpdateInstaller.installApk(context, apk)
                             state = UpdateState.Idle

@@ -1,6 +1,6 @@
 {
-  "versionCode": 8,
-  "versionName": "0.07",
-  "updateMessage": "v0.07（全新图标 + 固化持久化签名）：1.重构全新「球馆精密风」纯矢量自适应启动图标（深球台蓝渐变底 + 进攻姿态横拍 + 赛球橙上旋弧线与40+比赛球 + Android 13+ 单色主题图标层，彻底移除旧版灰底水印位图）；2.固化本机持久化发布签名配置（与 v0.05/v0.06 同签名，后续升级永不冲突；若手机仍为早期 v0.04 及更早版本，请先在旧版导出完整备份 zip，卸载后安装新版再一键导入恢复）；3.完整包含 v0.06 纯本地精雕版全部功能（单球优先打卡、樊振东4段统一基础动作参考、正反手胶皮独立管理与拍照留档、个人完整汇总、互传/全屏/比对台全面修复）。",
-  "apkDownloadUrl": "https://raw.githubusercontent.com/wacilimonster-source/pingpang/main/0.07/pingpang_v0.07.apk"
+  "versionCode": 9,
+  "versionName": "0.08",
+  "updateMessage": "v0.08（国内多源自动降级更新）：1.检查更新与安装包下载均升级为「国内加速源优先 → 多个国内/CDN 备用源依次切换 → GitHub 官方源兜底」，单节点超时或异常自动秒切下一源；2.新增 APK 下载完整度与 ZIP 魔数校验，防止代理异常页面误触发安装；3.完整包含 v0.07 全新纯矢量自适应启动图标、固化持久化签名与全部精雕功能。",
+  "apkDownloadUrl": "https://raw.githubusercontent.com/wacilimonster-source/pingpang/main/0.08/pingpang_v0.08.apk"
 }
