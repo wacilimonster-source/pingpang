@@ -5,6 +5,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Compare
@@ -49,15 +51,18 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pingpang.app.PingPangApp
 import com.pingpang.app.data.DataCleaner
@@ -68,6 +73,7 @@ import com.pingpang.app.data.model.VideoClip
 import com.pingpang.app.ui.common.PingPangViewModelFactory
 import com.pingpang.app.ui.components.EmptyStateCard
 import com.pingpang.app.ui.components.SegmentedPill
+import com.pingpang.app.ui.components.TnumText
 import com.pingpang.app.ui.theme.PingPangColors
 import com.pingpang.app.util.LocalImage
 import com.pingpang.app.util.MediaHelper
@@ -93,9 +99,9 @@ fun VideoLibScreen(
     val vm: VideoViewModel = viewModel(factory = PingPangViewModelFactory(videoClipDao = dao))
     val clips by vm.clips.collectAsState(initial = emptyList())
 
-    var tabIndex by remember { mutableIntStateOf(0) } // 0 = 我的, 1 = 参考
+    var tabIndex by rememberSaveable { mutableIntStateOf(0) } // 0 = 我的, 1 = 参考
     var importing by remember { mutableStateOf(false) }
-    var tagFilter by remember { mutableStateOf<String?>(null) }
+    var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<VideoClip?>(null) }
     var editTarget by remember { mutableStateOf<VideoClip?>(null) }
 
@@ -188,7 +194,7 @@ fun VideoLibScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("动作影像", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                Text("动作影像", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
                 IconButton(onClick = { importer.launch("video/*") }, enabled = !importing) {
                     Icon(Icons.Filled.FileUpload, contentDescription = "导入视频")
                 }
@@ -247,14 +253,14 @@ fun VideoLibScreen(
         // 悬浮主按钮：直达沉浸动作比对工作台
         FloatingActionButton(
             onClick = onCompare,
-            containerColor = PingPangColors.TableBlue,
+            containerColor = MaterialTheme.colorScheme.primary,
             contentColor = Color.White,
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(20.dp),
         ) {
-            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Compare, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("动作比对", style = MaterialTheme.typography.labelLarge)
@@ -373,37 +379,65 @@ private fun VideoGridItem(
     ) {
         Box(Modifier.fillMaxSize().background(Color(0xFF111827))) {
             if (clip.thumbPath != null) {
-                LocalImage(path = clip.thumbPath, modifier = Modifier.fillMaxSize())
+                LocalImage(
+                    path = clip.thumbPath,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            // 左上角磨砂时长徽标（亮/暗背景均高对比清晰可读）
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.56f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                TnumText(
+                    text = "${(clip.durationMs / 1000).coerceAtLeast(1)}s",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                )
             }
             // 底部柔和渐变保证标题绝对可读
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(64.dp)
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))))
+                    .height(78.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))))
             )
             Column(
                 Modifier
                     .align(Alignment.BottomStart)
-                    .padding(10.dp),
+                    .padding(horizontal = 9.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
                     displayTitle,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
                     color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "${clip.date} · ${clip.durationMs / 1000}s",
+                    clip.date,
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White.copy(alpha = 0.78f),
                 )
             }
-            Box(Modifier.align(Alignment.TopEnd)) {
-                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "更多", tint = Color.White, modifier = Modifier.size(18.dp))
+            // 右上角精致 26dp 磨砂圆底菜单按钮（规避 IconButton 48dp 撑大圆底）
+            Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.50f))
+                        .clickable { menuExpanded = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "更多", tint = Color.White, modifier = Modifier.size(15.dp))
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                     DropdownMenuItem(text = { Text("编辑标题与标签") }, onClick = { menuExpanded = false; onEdit() })

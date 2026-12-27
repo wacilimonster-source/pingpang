@@ -190,6 +190,25 @@ object JsonUtils {
         return arr.toString()
     }
 
+    private val legacyRatingClauseRegex = Regex("[，,、·；;\\s]*[^，,。；;：:\\n]*自评(?:分)?[^，,。；;\\n]*")
+
+    /** 清洗早期版本归档中遗留的「自评分/本地自评」分句，保留其余真实训练与比赛记录内容 */
+    fun sanitizeLegacyRatingText(raw: String): String {
+        if (!raw.contains("自评")) return raw
+        return raw.lines().joinToString("\n") { line ->
+            if (!line.contains("自评")) {
+                line
+            } else {
+                line.replace(legacyRatingClauseRegex, "")
+                    .replace(Regex("([：:])[，,、·；;\\s]+"), "$1")
+                    .replace(Regex("^[，,、·；;。\\s]+"), "")
+                    .replace(Regex("[，,、·；;]{2,}"), "，")
+                    .replace(Regex("[，,、·；;]\\s*。"), "。")
+                    .trim()
+            }
+        }.trim()
+    }
+
     fun annotationsFromJson(json: String?): List<AnnotationStroke> {
         if (json.isNullOrBlank()) return emptyList()
         return try {

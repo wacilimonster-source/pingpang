@@ -1,7 +1,7 @@
 package com.pingpang.app.ui.opponent
 
-import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -13,15 +13,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,11 +38,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pingpang.app.PingPangApp
-import com.pingpang.app.ai.AiPlanService
 import com.pingpang.app.data.JsonUtils
 import com.pingpang.app.data.TrainingTemplates
 import com.pingpang.app.ui.components.AppCard
@@ -54,15 +55,16 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
 /**
- * 对手详情（v3 升级）：
- * - 顶部置顶超大高对比「局间 3 行战术小抄」卡片（球馆换边 1 分钟扫一眼即用）
- * - 多选打法类型标签 + 历史交手战绩聚合 + 技术特长 + 执行反馈 + AI 战术建议一键提炼入小抄
+ * 对手详情（纯本地版）：
+ * - 顶部置顶高对比「局间 3 行战术小抄」（1 键编辑，换边扫一眼即用）
+ * - 多选打法类型标签 + 历史交手战绩 + 技术特长 + 执行反馈
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OpponentDetailScreen(
     opponentId: Long,
     onBack: () -> Unit,
+    onOpenMatch: (Long) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -70,16 +72,12 @@ fun OpponentDetailScreen(
     val dao = db.opponentDao()
 
     val opp by dao.observeById(opponentId).collectAsState(initial = null)
-    val mySkills by db.skillCardDao().observeAll().collectAsState(initial = emptyList())
     val matches by db.matchRecordDao().observeForOpponent(opponentId).collectAsState(initial = emptyList())
 
     var editCheatSheet by remember { mutableStateOf<String?>(null) }
     var editNotes by remember { mutableStateOf<String?>(null) }
     var showAddSkill by remember { mutableStateOf(false) }
     var addFeedbackText by remember { mutableStateOf<String?>(null) }
-    var showTactics by remember { mutableStateOf(false) }
-    var tacticsText by remember { mutableStateOf<String?>(null) }
-    var tacticsLoading by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
     val o = opp
@@ -113,7 +111,6 @@ fun OpponentDetailScreen(
             },
         )
 
-        // 置顶高对比「局间 3 行战术小抄」
         HeroActionCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("局间 3 行战术小抄", style = MaterialTheme.typography.titleSmall, color = Color.White.copy(alpha = 0.8f), modifier = Modifier.weight(1f))
@@ -122,17 +119,15 @@ fun OpponentDetailScreen(
                 }
             }
             Text(
-                o.cheatSheet.ifBlank { "① 点击右上角「编辑」或下方 AI 生成，写下最关键的 3 条制胜口诀\n② 球馆换边休息 1 分钟扫一眼即可执行" },
+                o.cheatSheet.ifBlank { "① 点击右上角「编辑」，写下针对这位对手最管用的 3 条制胜口诀\n② 球馆换边休息 1 分钟扫一眼即可执行" },
                 style = MaterialTheme.typography.titleMedium,
                 color = Color.White,
             )
         }
 
-        // 打法标签（多选直改，零额外管理页）
         AppCard(contentPadding = PaddingValues(14.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("打法标签", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                o.estRating?.let { TagBadge("估分 $it") }
                 if (matches.isNotEmpty()) TagBadge("交手 ${wins}胜${losses}负")
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -152,7 +147,6 @@ fun OpponentDetailScreen(
             }
         }
 
-        // 备注与特长
         AppCard(contentPadding = PaddingValues(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("特点与备注", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
@@ -165,7 +159,6 @@ fun OpponentDetailScreen(
             }
         }
 
-        // 历史交手反馈
         AppCard(contentPadding = PaddingValues(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("交手执行反馈", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
@@ -179,41 +172,40 @@ fun OpponentDetailScreen(
             }
         }
 
-        if (tacticsLoading) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.padding(end = 8.dp))
-                Text("AI 正在结合双方特点生成应对策略…")
-            }
-        } else {
-            Button(
-                onClick = {
-                    val config = AiPlanService.configOrNull(context)
-                    if (config == null) {
-                        Toast.makeText(context, "尚未配置 AI，请到「我 → AI 设置」填入 API Key", Toast.LENGTH_SHORT).show()
-                        return@Button
-                    }
-                    tacticsLoading = true
-                    showTactics = true
-                    scope.launch {
-                        try {
-                            tacticsText = AiPlanService.generateTactics(
-                                config = config,
-                                mySkills = mySkills.map { it.name to "${TrainingTemplates.roleLabel(it.role)}：${it.keyPoints}" },
-                                opponentName = o.name,
-                                opponentSkills = skills + styleTags.map { "打法" to it },
-                                opponentNotes = o.notes,
-                                feedbacks = feedbacks,
-                            )
-                        } catch (e: Exception) {
-                            tacticsText = "AI 请求失败：${e.message}"
-                        } finally {
-                            tacticsLoading = false
+        // 历史交手战绩列表（点击直跳比赛详情）
+        if (matches.isNotEmpty()) {
+            AppCard(contentPadding = PaddingValues(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("历史交手战绩（${wins}胜${losses}负）", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    Text("共 ${matches.size} 场", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                matches.forEach { m ->
+                    val games = JsonUtils.gamesFromJson(m.gamesJson)
+                    val scoreStr = if (games.isNotEmpty()) "${games.count { it.me > it.opp }}:${games.count { it.opp > it.me }}" else ""
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onOpenMatch(m.id) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TagBadge(
+                            text = "${if (m.result == "WIN") "胜" else "负"} $scoreStr".trim(),
+                            containerColor = if (m.result == "WIN") MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = if (m.result == "WIN") MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(m.date, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (m.summary.isNotBlank()) {
+                                Text(m.summary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
+                        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                     }
-                },
-                modifier = Modifier.fillMaxWidth().height(50.dp),
-                shape = RoundedCornerShape(14.dp),
-            ) { Text("✨ AI 分析对策并提炼 3 行小抄") }
+                }
+            }
         }
         Spacer(Modifier.height(16.dp))
     }
@@ -301,34 +293,6 @@ fun OpponentDetailScreen(
                 }) { Text("保存") }
             },
             dismissButton = { TextButton(onClick = { addFeedbackText = null }) { Text("取消") } },
-        )
-    }
-
-    if (showTactics) {
-        AlertDialog(
-            onDismissRequest = { showTactics = false },
-            title = { Text("AI 应对建议 · ${o.name}") },
-            text = {
-                if (tacticsLoading) CircularProgressIndicator()
-                else Text(tacticsText ?: "无结果", style = MaterialTheme.typography.bodyMedium)
-            },
-            confirmButton = {
-                Row {
-                    val txt = tacticsText
-                    if (!tacticsLoading && !txt.isNullOrBlank()) {
-                        TextButton(onClick = {
-                            scope.launch {
-                                val topLines = txt.lines().filter { it.trim().startsWith("①") || it.trim().startsWith("②") || it.trim().startsWith("③") }
-                                    .take(3).joinToString("\n").ifBlank { txt.take(120) }
-                                dao.update(o.copy(cheatSheet = topLines, updatedAt = System.currentTimeMillis()))
-                                showTactics = false
-                                Toast.makeText(context, "已置顶到局间 3 行战术小抄", Toast.LENGTH_SHORT).show()
-                            }
-                        }) { Text("一键写入小抄") }
-                    }
-                    TextButton(onClick = { showTactics = false }) { Text("关闭") }
-                }
-            },
         )
     }
 

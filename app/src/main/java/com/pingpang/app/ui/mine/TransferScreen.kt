@@ -14,6 +14,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,7 +81,7 @@ import java.util.concurrent.Executors
  * 极简「不同手机互传数据」（P4-TRANSFER）：
  * - 主通道：同 Wi-Fi / 热点扫码直传（原生临时 HTTP，流式发送不占双倍存储，支持合并去重/覆盖）
  * - 兜底通道：导出单个换机包 via 系统分享（微信/附近分享/互传）+ 一键导入恢复（兼容旧版备份）
- * - 绝不传输 API Key
+ * - 纯本地局域网直传，零云端、零账号
  */
 @Composable
 fun TransferScreen(
@@ -165,6 +166,8 @@ fun TransferScreen(
     }
 
     fun connectEndpoint(ep: LanTransfer.EndpointInfo) {
+        remoteEndpoint = null
+        remoteMeta = null
         busyStatus = "正在连接 ${ep.addressText}…"
         resultMessage = null
         scope.launch {
@@ -229,7 +232,7 @@ fun TransferScreen(
                     Switch(checked = includeVideos, onCheckedChange = { includeVideos = it })
                 }
                 Text(
-                    "安全说明：传输全程仅在局域网内完成，绝不上传云端，且不包含 API Key。",
+                    "安全说明：传输全程仅在局域网内点对点完成，零账号、绝不上传云端。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -345,7 +348,7 @@ fun TransferScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = manualAddr,
-                        onValueChange = { manualAddr = it },
+                        onValueChange = { manualAddr = it; remoteEndpoint = null; remoteMeta = null },
                         label = { Text("或手输地址 IP:端口") },
                         placeholder = { Text("192.168.1.8:8765") },
                         singleLine = true,
@@ -353,7 +356,7 @@ fun TransferScreen(
                     )
                     OutlinedTextField(
                         value = manualPin,
-                        onValueChange = { manualPin = it.filter { c -> c.isDigit() }.take(4) },
+                        onValueChange = { manualPin = it.filter { c -> c.isDigit() }.take(4); remoteEndpoint = null; remoteMeta = null },
                         label = { Text("配对码") },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
@@ -361,13 +364,19 @@ fun TransferScreen(
                 }
                 OutlinedButton(
                     onClick = {
-                        val parts = manualAddr.trim().split(":")
-                        val host = parts.getOrNull(0)?.trim().orEmpty()
-                        val port = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: -1
-                        if (host.isBlank() || port <= 0 || manualPin.length != 4) {
-                            Toast.makeText(context, "请输入正确的 IP:端口 和 4 位配对码", Toast.LENGTH_SHORT).show()
-                        } else {
-                            connectEndpoint(LanTransfer.EndpointInfo(host, port, manualPin))
+                        val parsed = LanTransfer.parseManualAddress(manualAddr)
+                        when {
+                            parsed == null -> Toast.makeText(
+                                context,
+                                "地址格式应为 IP:端口，如 192.168.1.8:8765",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            manualPin.length != 4 -> Toast.makeText(
+                                context,
+                                "请输入旧手机屏幕上的 4 位配对码",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            else -> connectEndpoint(LanTransfer.EndpointInfo(parsed.first, parsed.second, manualPin))
                         }
                     },
                     enabled = busyStatus == null,
@@ -441,11 +450,11 @@ fun TransferScreen(
                 }
             }
 
-            // 兜底：从文件导入换机包或 v0.01~v0.04 旧版 zip 备份
+            // 兜底：从文件导入换机包或旧版 zip 备份
             AppCard(contentPadding = PaddingValues(16.dp)) {
                 Text("方式二 · 从文件导入换机包 / 旧版备份", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "兼容本 App 所有历史版本（v0.01~v0.05）导出的 zip 备份包，自动升级数据结构并重映射媒体路径。",
+                    "兼容本 App 全历史版本导出的 zip 备份包，自动升级数据结构并重映射媒体路径。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -525,8 +534,15 @@ private fun InlineQrScanner(
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+        // 居中取景框引导
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(230.dp)
+                .border(2.dp, PingPangColors.TableBlueVivid, RoundedCornerShape(18.dp)),
+        )
         Text(
-            "对准旧手机屏幕上的二维码",
+            "将旧手机二维码放入框内",
             color = Color.White,
             style = MaterialTheme.typography.titleMedium,
             modifier = Modifier

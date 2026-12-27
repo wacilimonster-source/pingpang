@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.io.File
 
 class PingPangApp : Application() {
     @Volatile
@@ -17,6 +18,7 @@ class PingPangApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.pingpang.app.ai.AppPrefs.purgeLegacyAiKeys(this)
         database = AppDatabase.build(this)
         runStartupHygiene()
     }
@@ -35,6 +37,7 @@ class PingPangApp : Application() {
         appScope.launch {
             runCatching {
                 val db = database
+                com.pingpang.app.data.ReferenceVideoSeeder.seedIfNeeded(this@PingPangApp, db)
                 val sessions = db.trainingSessionDao().all()
                 val videos = db.videoClipDao().all().associateBy { it.id }
                 sessions.forEach { s ->
@@ -46,6 +49,26 @@ class PingPangApp : Application() {
                                 clip.copy(linkedType = "TRAINING", linkedId = s.id)
                             )
                         }
+                    }
+                }
+                // 清洗早期版本归档中残留的「自评分」表述
+                db.personalSummaryDao().all().forEach { summary ->
+                    if (summary.content.contains("自评") || summary.statsSnapshot.contains("自评")) {
+                        val cleanContent = JsonUtils.sanitizeLegacyRatingText(summary.content)
+                        val cleanSnapshot = JsonUtils.sanitizeLegacyRatingText(summary.statsSnapshot)
+                        if (cleanContent != summary.content || cleanSnapshot != summary.statsSnapshot) {
+                            db.personalSummaryDao().update(
+                                summary.copy(content = cleanContent, statsSnapshot = cleanSnapshot)
+                            )
+                        }
+                    }
+                }
+                // 清理超过 2 小时的临时换机 zip 缓存，避免长期占用存储
+                val transferDir = File(filesDir, "transfers")
+                val cutoffMs = System.currentTimeMillis() - 2L * 60 * 60 * 1000
+                transferDir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.lastModified() < cutoffMs) {
+                        runCatching { f.delete() }
                     }
                 }
             }

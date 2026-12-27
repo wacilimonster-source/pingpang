@@ -1,8 +1,5 @@
 package com.pingpang.app.ui.plan
 
-import android.app.Activity
-import android.content.Intent
-import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -30,7 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -91,7 +87,7 @@ fun CheckinScreen(
     val db = (context.applicationContext as PingPangApp).database
 
     var content by remember { mutableStateOf(prefillContent) }
-    var type by remember { mutableStateOf("MULTI_BALL") }
+    var type by remember { mutableStateOf("SINGLE_BALL") }
     var completed by remember { mutableStateOf("DONE") }
     var durationMin by remember { mutableIntStateOf(if (prefillDurationMin > 0) prefillDurationMin else 45) }
     var buckets by remember { mutableIntStateOf(4) }        // 多球筐数/组数
@@ -106,6 +102,7 @@ fun CheckinScreen(
     var selectedGearId by remember { mutableStateOf<Long?>(null) }
 
     var dirty by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
     var showDiscard by remember { mutableStateOf(false) }
     var showVideoPicker by remember { mutableStateOf(false) }
     var showGearPicker by remember { mutableStateOf(false) }
@@ -118,6 +115,7 @@ fun CheckinScreen(
     var historyMaxRally by remember { mutableIntStateOf(0) }
 
     val gears by db.gearDao().observeAll().collectAsState(initial = emptyList())
+    val allSessions by db.trainingSessionDao().observeAll().collectAsState(initial = emptyList())
 
     LaunchedEffect(gears) {
         if (selectedGearId == null && editSessionId <= 0) {
@@ -172,37 +170,7 @@ fun CheckinScreen(
         }
     }
 
-    // 系统语音输入（离线/在线由系统语音服务自动处理）
-    var voiceTarget by remember { mutableStateOf("notes") }
-    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        if (res.resultCode == Activity.RESULT_OK) {
-            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-            if (!spoken.isNullOrBlank()) {
-                if (voiceTarget == "cue") {
-                    cueText = if (cueText.isBlank()) spoken else "$cueText，$spoken"
-                } else {
-                    notes = if (notes.isBlank()) spoken else "$notes\n$spoken"
-                }
-                dirty = true
-            }
-        }
-    }
-
-    fun startVoice(target: String) {
-        voiceTarget = target
-        runCatching {
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "请说出训练要点或心得")
-            }
-            voiceLauncher.launch(intent)
-        }.onFailure {
-            Toast.makeText(context, "当前设备未启用系统语音输入", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    val typeKeys = listOf("MULTI_BALL", "SINGLE_BALL", "SERVE_RECEIVE")
+    val typeKeys = TrainingTemplates.trainingTypeOrder
     val typeIndex = typeKeys.indexOf(type).coerceAtLeast(0)
     val prMessage = remember(type, hitRate, bestRally, historyMaxHitRate, historyMaxRally, editSessionId) {
         if (editSessionId > 0) null
@@ -228,25 +196,40 @@ fun CheckinScreen(
             onBack = { if (dirty) showDiscard = true else onDone() },
         )
 
-        // 训练类型分段胶囊
+        // 训练类型分段胶囊（单球优先）
         SegmentedPill(
-            options = listOf("多球", "单球", "发接发"),
+            options = listOf("单球", "多球", "发接发"),
             selectedIndex = typeIndex,
             onSelect = { idx -> type = typeKeys[idx]; dirty = true },
         )
 
-        // 单行横向滚动模板胶囊（绝不占满整屏）
-        val filteredTemplates = remember(type) { TrainingTemplates.all.filter { it.type == type } }
+        // 最近练过置前 + 当前类型模板单行横滑
+        val quickChips = remember(type, allSessions) {
+            val seen = LinkedHashSet<String>()
+            val list = mutableListOf<Pair<String, Int>>()
+            allSessions.filter { it.source != "NOTE" && it.type == type }.forEach { s ->
+                val name = s.content.trim()
+                if (name.isNotBlank() && seen.add(name)) {
+                    list += name to 0
+                }
+            }
+            TrainingTemplates.all.filter { it.type == type }.forEach { t ->
+                if (seen.add(t.content)) {
+                    list += t.content to t.defaultGroups
+                }
+            }
+            list
+        }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(filteredTemplates) { t ->
+            items(quickChips) { (label, defaultGroups) ->
                 FilterChip(
-                    selected = content == t.content,
+                    selected = content == label,
                     onClick = {
-                        content = t.content
-                        if (t.defaultGroups > 0) buckets = t.defaultGroups
+                        content = label
+                        if (defaultGroups > 0) buckets = defaultGroups
                         dirty = true
                     },
-                    label = { Text(t.content, maxLines = 1) },
+                    label = { Text(label, maxLines = 1) },
                 )
             }
         }
@@ -349,8 +332,18 @@ fun CheckinScreen(
                     }
                 }
                 "SINGLE_BALL" -> {
+                    Text("上台稳定度（一秒快选）", style = MaterialTheme.typography.titleSmall)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(TrainingTemplates.stabilityTiers) { (label, pct) ->
+                            FilterChip(
+                                selected = hitRate == pct,
+                                onClick = { hitRate = if (hitRate == pct) 0 else pct; dirty = true },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
                     StepperField(
-                        label = "最高连续上台板数",
+                        label = "最高连续上台板数（可选）",
                         value = bestRally,
                         unit = "板",
                         step = 2,
@@ -390,7 +383,7 @@ fun CheckinScreen(
             CuePill(text = prMessage, modifier = Modifier.fillMaxWidth())
         }
 
-        // 留给下次练前的一句话提示（Cue）+ 心得（支持语音输入）
+        // 留给下次练前的一句话提示（Cue）+ 心得
         AppCard(contentPadding = PaddingValues(14.dp)) {
             OutlinedTextField(
                 value = cueText,
@@ -398,11 +391,6 @@ fun CheckinScreen(
                 label = { Text("留给下次练前的 1 句话提示（自动置顶首页）") },
                 placeholder = { Text("如：别急着发力，等球到高点再摩擦") },
                 singleLine = true,
-                trailingIcon = {
-                    IconButton(onClick = { startVoice("cue") }) {
-                        Icon(Icons.Filled.Mic, contentDescription = "语音输入提示")
-                    }
-                },
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
@@ -410,11 +398,6 @@ fun CheckinScreen(
                 onValueChange = { notes = it; dirty = true },
                 label = { Text("问题与收获（可选）") },
                 minLines = 2,
-                trailingIcon = {
-                    IconButton(onClick = { startVoice("notes") }) {
-                        Icon(Icons.Filled.Mic, contentDescription = "语音输入心得")
-                    }
-                },
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -472,10 +455,12 @@ fun CheckinScreen(
 
         Button(
             onClick = {
+                if (saving) return@Button
                 if (content.isBlank()) {
                     Toast.makeText(context, "请填写训练内容", Toast.LENGTH_SHORT).show()
                     return@Button
                 }
+                saving = true
                 val stats = LinkedHashMap<String, Int>()
                 stats["durationMin"] = durationMin
                 when (type) {
@@ -485,6 +470,7 @@ fun CheckinScreen(
                         stats["hitRate"] = hitRate
                     }
                     "SINGLE_BALL" -> {
+                        if (hitRate > 0) stats["hitRate"] = hitRate
                         if (bestRally > 0) stats["bestRally"] = bestRally
                     }
                     else -> {
@@ -494,57 +480,63 @@ fun CheckinScreen(
                     }
                 }
                 scope.launch {
-                    val existing = if (editSessionId > 0) db.trainingSessionDao().getById(editSessionId) else null
-                    val savedId = if (existing != null) {
-                        db.trainingSessionDao().update(
-                            existing.copy(
-                                type = type,
-                                content = content.trim(),
-                                durationMin = durationMin,
-                                completed = completed,
-                                statsJson = JsonUtils.statsToString(stats),
-                                notes = notes.trim(),
-                                cueText = cueText.trim(),
-                                gearId = selectedGearId,
-                                photosJson = JsonUtils.listToString(photos),
-                                videosJson = JsonUtils.listToString(videoIds.map { it.toString() }),
+                    try {
+                        val existing = if (editSessionId > 0) db.trainingSessionDao().getById(editSessionId) else null
+                        val savedId = if (existing != null) {
+                            db.trainingSessionDao().update(
+                                existing.copy(
+                                    type = type,
+                                    content = content.trim(),
+                                    durationMin = durationMin,
+                                    completed = completed,
+                                    statsJson = JsonUtils.statsToString(stats),
+                                    notes = notes.trim(),
+                                    cueText = cueText.trim(),
+                                    gearId = selectedGearId,
+                                    photosJson = JsonUtils.listToString(photos),
+                                    videosJson = JsonUtils.listToString(videoIds.map { it.toString() }),
+                                )
                             )
-                        )
-                        existing.id
-                    } else {
-                        db.trainingSessionDao().insert(
-                            TrainingSession(
-                                planId = if (planId > 0) planId else null,
-                                date = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE),
-                                type = type,
-                                content = content.trim(),
-                                durationMin = durationMin,
-                                completed = completed,
-                                statsJson = JsonUtils.statsToString(stats),
-                                notes = notes.trim(),
-                                photosJson = JsonUtils.listToString(photos),
-                                videosJson = JsonUtils.listToString(videoIds.map { it.toString() }),
-                                source = if (prefillDurationMin > 0) "LIVE" else "MANUAL",
-                                gearId = selectedGearId,
-                                cueText = cueText.trim(),
+                            existing.id
+                        } else {
+                            db.trainingSessionDao().insert(
+                                TrainingSession(
+                                    planId = if (planId > 0) planId else null,
+                                    date = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE),
+                                    type = type,
+                                    content = content.trim(),
+                                    durationMin = durationMin,
+                                    completed = completed,
+                                    statsJson = JsonUtils.statsToString(stats),
+                                    notes = notes.trim(),
+                                    photosJson = JsonUtils.listToString(photos),
+                                    videosJson = JsonUtils.listToString(videoIds.map { it.toString() }),
+                                    source = if (prefillDurationMin > 0) "LIVE" else "MANUAL",
+                                    gearId = selectedGearId,
+                                    cueText = cueText.trim(),
+                                )
                             )
-                        )
-                    }
-                    // 双向回写关联视频，确保首页待办同步清零
-                    videoIds.forEach { vid ->
-                        db.videoClipDao().getById(vid)?.let { vc ->
-                            db.videoClipDao().update(vc.copy(linkedType = "TRAINING", linkedId = savedId))
                         }
+                        // 双向回写关联视频，确保首页待办同步清零
+                        videoIds.forEach { vid ->
+                            db.videoClipDao().getById(vid)?.let { vc ->
+                                db.videoClipDao().update(vc.copy(linkedType = "TRAINING", linkedId = savedId))
+                            }
+                        }
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        Toast.makeText(context, if (existing != null) "已更新" else "已保存打卡", Toast.LENGTH_SHORT).show()
+                        onDone()
+                    } catch (e: Exception) {
+                        saving = false
+                        Toast.makeText(context, "保存失败：${e.message}", Toast.LENGTH_SHORT).show()
                     }
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    Toast.makeText(context, if (existing != null) "已更新" else "已保存打卡", Toast.LENGTH_SHORT).show()
-                    onDone()
                 }
             },
+            enabled = !saving,
             modifier = Modifier.fillMaxWidth().height(54.dp),
             shape = RoundedCornerShape(14.dp),
         ) {
-            Text("保存打卡记录", style = MaterialTheme.typography.titleMedium)
+            Text(if (saving) "保存中…" else "保存打卡记录", style = MaterialTheme.typography.titleMedium)
         }
         Spacer(Modifier.height(16.dp))
     }

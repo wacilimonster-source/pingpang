@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 允许同 Wi-Fi / 热点局域网 P2P 手机互传使用本地 HTTP 明文直连（公网更新检查始终走 HTTPS） -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

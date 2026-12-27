@@ -10,6 +10,7 @@ import com.pingpang.app.data.model.MatchRecord
 import com.pingpang.app.data.model.MySkill
 import com.pingpang.app.data.model.Opponent
 import com.pingpang.app.data.model.OpponentType
+import com.pingpang.app.data.model.PersonalSummary
 import com.pingpang.app.data.model.RallyClip
 import com.pingpang.app.data.model.RatingHistory
 import com.pingpang.app.data.model.SkillCard
@@ -236,4 +237,17 @@ interface RatingHistoryDao {
     suspend fun getLatest(): RatingHistory?
     @Query("SELECT * FROM rating_history")
     suspend fun all(): List<RatingHistory>
+}
+
+@Dao
+interface PersonalSummaryDao {
+    @Insert suspend fun insert(item: PersonalSummary): Long
+    @Update suspend fun update(item: PersonalSummary)
+    @Delete suspend fun delete(item: PersonalSummary)
+    @Query("SELECT * FROM personal_summary ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<PersonalSummary>>
+    @Query("SELECT * FROM personal_summary ORDER BY createdAt DESC LIMIT 1")
+    fun observeLatest(): Flow<PersonalSummary?>
+    @Query("SELECT * FROM personal_summary")
+    suspend fun all(): List<PersonalSummary>
 }

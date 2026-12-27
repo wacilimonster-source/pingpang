@@ -16,12 +16,20 @@ class TrainingTemplatesTest {
 
     @Test
     fun templateCounts() {
-        // 每个类别都有模板，且多球为主
+        // 每个类别都有模板，且单球为主
         val byType = TrainingTemplates.all.groupBy { it.type }
+        assertTrue(byType["SINGLE_BALL"]!!.size >= 8)
         assertTrue(byType["MULTI_BALL"]!!.size >= 5)
-        assertTrue(byType["SINGLE_BALL"]!!.size >= 3)
         assertTrue(byType["SERVE_RECEIVE"]!!.size >= 3)
         assertTrue(TrainingTemplates.all.all { it.content.isNotBlank() })
+    }
+
+    @Test
+    fun fundamentalDrillsSingleBallPrimary() {
+        val coreDrills = TrainingTemplates.fundamentalDrills.filter { it.category in setOf("正手", "反手", "衔接") }
+        assertTrue(coreDrills.size >= 15)
+        assertTrue(coreDrills.all { it.type == "SINGLE_BALL" })
+        assertEquals("SINGLE_BALL", TrainingTemplates.trainingTypeOrder.first())
     }
 
     @Test

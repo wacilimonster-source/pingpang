@@ -280,6 +280,13 @@ object BackupManager {
                         val np = remapJsonList(sc.photosJson, "photos")
                         if (np != sc.photosJson) srcDb.skillCardDao().update(sc.copy(photosJson = np))
                     }
+                    srcDb.gearDao().all().forEach { g ->
+                        val nfh = remapJsonList(g.fhPhotosJson, "photos")
+                        val nbh = remapJsonList(g.bhPhotosJson, "photos")
+                        if (nfh != g.fhPhotosJson || nbh != g.bhPhotosJson) {
+                            srcDb.gearDao().update(g.copy(fhPhotosJson = nfh, bhPhotosJson = nbh))
+                        }
+                    }
                     val counts = ImportResult(
                         sessionsAdded = srcDb.trainingSessionDao().all().size,
                         matchesAdded = srcDb.matchRecordDao().all().size,
@@ -347,7 +354,14 @@ object BackupManager {
             if (existing != null) {
                 gearIdMap[g.id] = existing.id
             } else {
-                val newId = dst.gearDao().insert(g.copy(id = 0, isCurrent = dstGearsByUuid.isEmpty() && g.isCurrent))
+                val newId = dst.gearDao().insert(
+                    g.copy(
+                        id = 0,
+                        isCurrent = dstGearsByUuid.isEmpty() && g.isCurrent,
+                        fhPhotosJson = remapJsonList(g.fhPhotosJson, "photos"),
+                        bhPhotosJson = remapJsonList(g.bhPhotosJson, "photos"),
+                    )
+                )
                 gearIdMap[g.id] = newId
                 gearsAdded++
             }
@@ -487,6 +501,14 @@ object BackupManager {
                 dst.ratingHistoryDao().insert(
                     rh.copy(id = 0, matchId = rh.matchId?.let { matchIdMap[it] })
                 )
+            }
+        }
+
+        // 8. PersonalSummary（个人完整汇总历史留档）
+        val dstSummariesByUuid = dst.personalSummaryDao().all().map { it.syncUuid }.toHashSet()
+        src.personalSummaryDao().all().forEach { ps ->
+            if (ps.syncUuid !in dstSummariesByUuid) {
+                dst.personalSummaryDao().insert(ps.copy(id = 0))
             }
         }
 

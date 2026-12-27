@@ -154,7 +154,7 @@ data class Opponent(
     val cheatSheet: String = "",     // 局间 3 行战术小抄（置顶大字显示）
 )
 
-/** 器材配置（底板 + 正反手胶皮，支持服役小时数统计） */
+/** 器材配置（底板 + 正反手胶皮独立服役寿命与拍照留档） */
 @Entity(tableName = "gear")
 data class Gear(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -163,11 +163,15 @@ data class Gear(
     val blade: String,          // 底板
     val fhRubber: String,       // 正手胶皮
     val bhRubber: String,       // 反手胶皮
-    val installedAt: String,    // yyyy-MM-dd 换装/启用日期
-    val fhInstalledAt: String = "", // 正手胶皮更换日期
-    val bhInstalledAt: String = "", // 反手胶皮更换日期
+    val installedAt: String,    // yyyy-MM-dd 底板/整拍启用日期
+    val fhInstalledAt: String = "", // 正手胶皮上胶日期
+    val bhInstalledAt: String = "", // 反手胶皮上胶日期
     val isCurrent: Boolean = true,
     val note: String = "",
+    val fhLifeHours: Int = 60,      // 正手预期寿命（小时）
+    val bhLifeHours: Int = 80,      // 反手预期寿命（小时）
+    val fhPhotosJson: String = "[]",// 正手胶皮拍照/留档照片路径数组 JSON
+    val bhPhotosJson: String = "[]",// 反手胶皮拍照/留档照片路径数组 JSON
 )
 
 /** 视频回合片段（手动或声波检测标记） */
@@ -205,4 +209,16 @@ data class RatingHistory(
     val delta: Int = 0,
     val scoreAfter: Int,
     val note: String = "",
+)
+
+/** 个人完整汇总历史留档（结合训练备注 + 比赛复盘生成的阶段成长诊断） */
+@Entity(tableName = "personal_summary")
+data class PersonalSummary(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val syncUuid: String = newSyncUuid(),
+    val periodLabel: String,    // 近30天 / 近90天 / 今年 / 全部
+    val dateRange: String,      // yyyy-MM-dd ~ yyyy-MM-dd
+    val statsSnapshot: String,  // 当期数据摘要
+    val content: String,        // AI 五段式个人完整汇总正文
+    val createdAt: Long = System.currentTimeMillis(),
 )

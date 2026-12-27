@@ -12,6 +12,7 @@ import com.pingpang.app.data.model.MatchRecord
 import com.pingpang.app.data.model.MySkill
 import com.pingpang.app.data.model.Opponent
 import com.pingpang.app.data.model.OpponentType
+import com.pingpang.app.data.model.PersonalSummary
 import com.pingpang.app.data.model.RallyClip
 import com.pingpang.app.data.model.RatingHistory
 import com.pingpang.app.data.model.SkillCard
@@ -204,6 +205,35 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
     }
 }
 
+/** v4→v5：新增 personal_summary（个人完整汇总历史留档表） */
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS personal_summary (
+                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                syncUuid TEXT NOT NULL,
+                periodLabel TEXT NOT NULL,
+                dateRange TEXT NOT NULL,
+                statsSnapshot TEXT NOT NULL,
+                content TEXT NOT NULL,
+                createdAt INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+}
+
+/** v5→v6：Gear 器材表支持正/反手胶皮独立寿命阈值与拍照留档 */
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE gear ADD COLUMN fhLifeHours INTEGER NOT NULL DEFAULT 60")
+        db.execSQL("ALTER TABLE gear ADD COLUMN bhLifeHours INTEGER NOT NULL DEFAULT 80")
+        db.execSQL("ALTER TABLE gear ADD COLUMN fhPhotosJson TEXT NOT NULL DEFAULT '[]'")
+        db.execSQL("ALTER TABLE gear ADD COLUMN bhPhotosJson TEXT NOT NULL DEFAULT '[]'")
+    }
+}
+
 @Database(
     entities = [
         StagePlan::class,
@@ -219,8 +249,9 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
         RallyClip::class,
         WeekReview::class,
         RatingHistory::class,
+        PersonalSummary::class,
     ],
-    version = 4,
+    version = 6,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -237,10 +268,11 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun rallyClipDao(): RallyClipDao
     abstract fun weekReviewDao(): WeekReviewDao
     abstract fun ratingHistoryDao(): RatingHistoryDao
+    abstract fun personalSummaryDao(): PersonalSummaryDao
 
     companion object {
         const val DB_NAME = "pingpang.db"
-        const val CURRENT_SCHEMA_VERSION = 4
+        const val CURRENT_SCHEMA_VERSION = 6
 
         @Volatile
         private var instance: AppDatabase? = null
@@ -255,7 +287,7 @@ abstract class AppDatabase : RoomDatabase() {
                         AppDatabase::class.java,
                         DB_NAME,
                     )
-                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                         .build()
                         .also { instance = it }
                 }
@@ -275,7 +307,7 @@ abstract class AppDatabase : RoomDatabase() {
                 AppDatabase::class.java,
                 dbFile.absolutePath,
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
 
         /** 低版本（v1~v3）升级到 v4 前静默保存快照，确保任何极端机型都可回滚 */
@@ -306,7 +338,7 @@ abstract class AppDatabase : RoomDatabase() {
         private fun recoverCorruptDatabase(context: Context) {
             val dbFile = context.getDatabasePath(DB_NAME)
             if (!dbFile.exists()) return
-            var healthy = false
+            var healthy: Boolean
             try {
                 SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
                     .use { db ->

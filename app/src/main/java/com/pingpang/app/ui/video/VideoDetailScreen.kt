@@ -6,8 +6,11 @@ import android.net.Uri
 import android.view.LayoutInflater
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,9 +22,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Compare
@@ -39,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,14 +54,18 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -97,12 +104,13 @@ fun VideoDetailScreen(
     onAddToCompare: (Long) -> Unit,
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val db = (context.applicationContext as PingPangApp).database
 
     var speed by remember { mutableStateOf(1f) }
     var confirmDelete by remember { mutableStateOf(false) }
-    var isFullscreen by remember { mutableStateOf(false) }
+    var isFullscreen by rememberSaveable { mutableStateOf(false) }
     var skipSilence by remember { mutableStateOf(false) }
     var markStartMs by remember { mutableStateOf<Long?>(null) }
 
@@ -120,8 +128,13 @@ fun VideoDetailScreen(
         }
     }
 
-    LaunchedEffect(clip?.filePath) {
+    LaunchedEffect(clip?.filePath, clip?.isReference) {
         val path = clip?.filePath ?: return@LaunchedEffect
+        player.repeatMode = if (clip?.isReference == true) {
+            androidx.media3.common.Player.REPEAT_MODE_ONE
+        } else {
+            androidx.media3.common.Player.REPEAT_MODE_OFF
+        }
         player.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
         player.prepare()
         player.playWhenReady = true
@@ -151,11 +164,26 @@ fun VideoDetailScreen(
     val activity = context as? Activity
     fun applyFullscreen(full: Boolean) {
         activity?.requestedOrientation = if (full) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         activity?.let { act ->
             val ctrl = androidx.core.view.WindowInsetsControllerCompat(act.window, act.window.decorView)
+            ctrl.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             if (full) ctrl.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
             else ctrl.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    // 仅在真正开启全屏时接管横屏与系统栏，退出全屏时自动切回竖屏；
+    // 正常竖屏跳转到横屏比对台时绝不干涉目标页面的方向设置
+    DisposableEffect(isFullscreen) {
+        val enteredFullscreen = isFullscreen
+        if (enteredFullscreen) {
+            applyFullscreen(true)
+        }
+        onDispose {
+            if (enteredFullscreen) {
+                applyFullscreen(false)
+            }
         }
     }
 
@@ -166,14 +194,12 @@ fun VideoDetailScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            applyFullscreen(false)
             player.release()
         }
     }
 
     BackHandler(enabled = isFullscreen) {
         isFullscreen = false
-        applyFullscreen(false)
     }
 
     val c = clip
@@ -198,7 +224,7 @@ fun VideoDetailScreen(
                 modifier = Modifier.fillMaxSize(),
             )
             IconButton(
-                onClick = { isFullscreen = false; applyFullscreen(false) },
+                onClick = { isFullscreen = false },
                 modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).background(Color(0x88000000), RoundedCornerShape(10.dp)),
             ) {
                 Icon(Icons.Filled.FullscreenExit, contentDescription = "退出全屏", tint = Color.White)
@@ -213,6 +239,7 @@ fun VideoDetailScreen(
             .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(bottom = 28.dp),
     ) {
         item {
             TopBar(
@@ -229,14 +256,15 @@ fun VideoDetailScreen(
             )
         }
 
-        // 播放器画面
+        // 播放器画面（轻点画面快速播放/暂停）
         item {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(230.dp)
+                    .height(240.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color.Black),
+                    .background(Color.Black)
+                    .clickable { if (player.isPlaying) player.pause() else player.play() },
             ) {
                 AndroidView(
                     factory = { ctx ->
@@ -248,25 +276,50 @@ fun VideoDetailScreen(
                     update = { it.player = player },
                     modifier = Modifier.fillMaxSize(),
                 )
-                IconButton(
-                    onClick = { isFullscreen = true; applyFullscreen(true) },
-                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).background(Color(0x66000000), RoundedCornerShape(8.dp)),
+                if (c.isReference) {
+                    Text(
+                        "循环播放中",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0x88000000))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x80000000))
+                        .clickable { isFullscreen = true },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Filled.Fullscreen, contentDescription = "全屏", tint = Color.White)
+                    Icon(Icons.Filled.Fullscreen, contentDescription = "全屏", tint = Color.White, modifier = Modifier.size(18.dp))
                 }
             }
         }
 
-        // 声波波形进度条 + 精确控制
+        // 声波波形 / 精密时间轴进度条 + 精确逐帧控制
         item {
             AppCard(contentPadding = PaddingValues(14.dp)) {
-                val buckets = waveform?.buckets ?: List(60) { 0.15f }
+                val wf = waveform
+                val hasAudio = wf != null && (wf.activeRangesMs.isNotEmpty() || ((wf.buckets.maxOrNull() ?: 0f) - (wf.buckets.minOrNull() ?: 0f) > 0.05f))
                 val progressRatio = (position.toFloat() / duration.coerceAtLeast(1L)).coerceIn(0f, 1f)
-                Text("声波进度条（橙柱 = 疑似击球声，点击即跳）", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    if (hasAudio) "声波时间轴（橙柱 = 击球声峰，点按或拖动精确定位）"
+                    else "精密时间轴（点按或左右拖动逐帧细看）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Canvas(
                     Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .height(if (hasAudio) 48.dp else 36.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
                         .pointerInput(duration) {
@@ -275,25 +328,42 @@ fun VideoDetailScreen(
                                 player.seekTo((ratio * duration).toLong())
                             }
                         }
-                        .padding(horizontal = 4.dp, vertical = 4.dp)
-                ) {
-                    val count = buckets.size.coerceAtLeast(1)
-                    val stepW = size.width / count
-                    val midY = size.height / 2f
-                    buckets.forEachIndexed { idx, amp ->
-                        val x = idx * stepW + stepW / 2f
-                        val halfH = (amp * size.height * 0.46f).coerceAtLeast(3f)
-                        val isPeak = amp >= 0.55f
-                        val passed = (idx.toFloat() / count) <= progressRatio
-                        val color = when {
-                            isPeak -> PingPangColors.BallOrange
-                            passed -> PingPangColors.TableBlue
-                            else -> Color(0xFF94A3B8)
+                        .pointerInput(duration) {
+                            detectHorizontalDragGestures { change, _ ->
+                                change.consume()
+                                val ratio = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                player.seekTo((ratio * duration).toLong())
+                            }
                         }
-                        drawLine(color, Offset(x, midY - halfH), Offset(x, midY + halfH), strokeWidth = (stepW * 0.58f).coerceIn(2f, 6f))
-                    }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                ) {
+                    val midY = size.height / 2f
                     val playX = progressRatio * size.width
-                    drawLine(PingPangColors.BallOrange, Offset(playX, 0f), Offset(playX, size.height), strokeWidth = 3f)
+                    if (hasAudio && wf != null) {
+                        val buckets = wf.buckets
+                        val count = buckets.size.coerceAtLeast(1)
+                        val stepW = size.width / count
+                        buckets.forEachIndexed { idx, amp ->
+                            val x = idx * stepW + stepW / 2f
+                            val halfH = (amp * size.height * 0.46f).coerceAtLeast(3f)
+                            val isPeak = amp >= 0.55f
+                            val passed = (idx.toFloat() / count) <= progressRatio
+                            val color = when {
+                                isPeak -> PingPangColors.BallOrange
+                                passed -> PingPangColors.TableBlueVivid
+                                else -> Color(0xFF94A3B8)
+                            }
+                            drawLine(color, Offset(x, midY - halfH), Offset(x, midY + halfH), strokeWidth = (stepW * 0.58f).coerceIn(2f, 6f), cap = StrokeCap.Round)
+                        }
+                    } else {
+                        drawLine(Color(0xFF64748B).copy(alpha = 0.4f), Offset(0f, midY), Offset(size.width, midY), strokeWidth = 8f, cap = StrokeCap.Round)
+                        drawLine(PingPangColors.TableBlueVivid, Offset(0f, midY), Offset(playX, midY), strokeWidth = 8f, cap = StrokeCap.Round)
+                        drawCircle(Color.White, radius = 9f, center = Offset(playX, midY))
+                        drawCircle(PingPangColors.BallOrange, radius = 5f, center = Offset(playX, midY))
+                    }
+                    if (hasAudio) {
+                        drawLine(PingPangColors.BallOrange, Offset(playX, 0f), Offset(playX, size.height), strokeWidth = 3f)
+                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -301,11 +371,13 @@ fun VideoDetailScreen(
                         Icon(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = "播放/暂停")
                     }
                     IconButton(onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         player.pause()
                         val frameMs = (1000f / (player.videoFormat?.frameRate?.takeIf { it > 0 } ?: c.fps)).toLong().coerceAtLeast(16L)
                         player.seekTo((player.currentPosition - frameMs).coerceAtLeast(0L))
                     }) { Icon(Icons.Filled.SkipPrevious, contentDescription = "上一帧") }
                     IconButton(onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         player.pause()
                         val frameMs = (1000f / (player.videoFormat?.frameRate?.takeIf { it > 0 } ?: c.fps)).toLong().coerceAtLeast(16L)
                         player.seekTo((player.currentPosition + frameMs).coerceAtMost(duration))
@@ -314,26 +386,50 @@ fun VideoDetailScreen(
                     TnumText("${formatTimeMs(position)} / ${formatTimeMs(duration)}", style = MaterialTheme.typography.labelMedium)
                 }
 
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(detailSpeeds) { s ->
-                        FilterChip(
-                            selected = speed == s,
-                            onClick = { speed = s; player.setPlaybackSpeed(s) },
-                            label = { Text(if (s == 1f) "1×" else "${s}×") },
-                        )
+                // 5 档变速等宽单排胶囊（绝不裁切 1.5×）
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    detailSpeeds.forEach { s ->
+                        val active = speed == s
+                        Surface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                speed = s
+                                player.setPlaybackSpeed(s)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            border = BorderStroke(
+                                0.5.dp,
+                                if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                TnumText(
+                                    text = if (s == 1f) "1×" else "${s}×",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("自动跳过静音捡球段", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "检测到 ${waveform?.activeRangesMs?.size ?: 0} 段活跃击球区间",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                if (hasAudio) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("自动跳过静音捡球段", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "检测到 ${wf?.activeRangesMs?.size ?: 0} 段活跃击球区间",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = skipSilence, onCheckedChange = { skipSilence = it })
                     }
-                    Switch(checked = skipSilence, onCheckedChange = { skipSilence = it })
                 }
             }
         }

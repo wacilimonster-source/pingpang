@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,16 +20,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Devices
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -44,15 +46,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pingpang.app.BuildConfig
 import com.pingpang.app.PingPangApp
 import com.pingpang.app.ai.AppPrefs
 import com.pingpang.app.data.BackupManager
+import com.pingpang.app.data.JsonUtils
 import com.pingpang.app.ui.components.AppCard
+import com.pingpang.app.ui.components.HeroActionCard
 import com.pingpang.app.ui.components.TnumText
 import com.pingpang.app.ui.theme.PingPangColors
 import com.pingpang.app.update.UpdateChecker
@@ -74,10 +80,9 @@ private sealed interface UpdateState {
  */
 @Composable
 fun MineScreen(
+    onOpenSummary: () -> Unit,
     onOpenInsights: () -> Unit,
-    onOpenCoach: () -> Unit,
     onOpenTransfer: () -> Unit,
-    onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -85,7 +90,11 @@ fun MineScreen(
 
     val sessions by db.trainingSessionDao().observeAll().collectAsState(initial = emptyList())
     val matches by db.matchRecordDao().observeAll().collectAsState(initial = emptyList())
-    val latestRating by db.ratingHistoryDao().observeLatest().collectAsState(initial = null)
+    val latestSummary by db.personalSummaryDao().observeLatest().collectAsState(initial = null)
+    val notesTotal = remember(sessions, matches) {
+        sessions.count { it.notes.isNotBlank() } + matches.count { it.summary.isNotBlank() }
+    }
+    val totalHours = remember(sessions) { sessions.sumOf { it.durationMin } / 60.0 }
 
     var state by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
     var backupProgress by remember { mutableStateOf<String?>(null) }
@@ -125,7 +134,7 @@ fun MineScreen(
                         includeVideos = true,
                     )
                     backupProgress = null
-                    Toast.makeText(context, "完整备份成功（$count 个文件，不含密钥）", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "完整备份成功（$count 个文件）", Toast.LENGTH_SHORT).show()
                 } catch (e: Exception) {
                     backupProgress = null
                     Toast.makeText(context, "备份失败：${e.message}", Toast.LENGTH_SHORT).show()
@@ -162,77 +171,103 @@ fun MineScreen(
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("我", style = MaterialTheme.typography.headlineSmall)
+        Text("我", style = MaterialTheme.typography.headlineMedium)
 
-        // 数据洞察总览入口卡
-        AppCard(onClick = onOpenInsights, contentPadding = PaddingValues(18.dp)) {
+        // 核心主线 Hero 入口：《我的乒乓个人完整汇总》
+        HeroActionCard(modifier = Modifier.clickable(onClick = onOpenSummary)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.BarChart, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Filled.AutoStories, contentDescription = null, tint = Color.White)
                 Spacer(Modifier.width(8.dp))
-                Text("数据洞察", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("我的乒乓个人完整汇总", style = MaterialTheme.typography.titleMedium, color = Color.White, modifier = Modifier.weight(1f))
+                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = Color.White.copy(alpha = 0.8f))
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column {
-                    TnumText("${sessions.size}", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
-                    Text("训练次数", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TnumText("$notesTotal", style = MaterialTheme.typography.titleLarge, color = PingPangColors.BallOrangeLight)
+                    Text("手写笔记", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.78f))
                 }
+                Box(Modifier.width(0.5.dp).height(26.dp).background(Color.White.copy(alpha = 0.18f)))
                 Column {
-                    TnumText("${matches.size}", style = MaterialTheme.typography.titleLarge)
-                    Text("比赛场次", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TnumText("${sessions.size}", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                    Text("训练记录", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.78f))
                 }
+                Box(Modifier.width(0.5.dp).height(26.dp).background(Color.White.copy(alpha = 0.18f)))
                 Column {
-                    TnumText("${latestRating?.scoreAfter ?: 1400}", style = MaterialTheme.typography.titleLarge, color = PingPangColors.BallOrange)
-                    Text("本地自评", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TnumText("${matches.size}", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                    Text("比赛场次", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.78f))
+                }
+                Box(Modifier.width(0.5.dp).height(26.dp).background(Color.White.copy(alpha = 0.18f)))
+                Column {
+                    TnumText(String.format("%.1fh", totalHours), style = MaterialTheme.typography.titleLarge, color = Color.White)
+                    Text("累计时长", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.78f))
                 }
             }
+            val latestPreview = latestSummary?.content
+                ?.let { JsonUtils.sanitizeLegacyRatingText(it) }
+                ?.lines()?.firstOrNull()?.take(48)
+                ?.takeIf { it.isNotBlank() }
+            Text(
+                latestPreview
+                    ?: "点击进入：训赛笔记时间轴 · 高频词聚合 · 阶段个人成长归档 ›",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.85f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
 
         // 核心功能分组卡
-        AppCard(contentPadding = PaddingValues(vertical = 4.dp, horizontal = 14.dp)) {
-            MineRow(
-                icon = Icons.Filled.AutoAwesome,
-                tint = PingPangColors.BallOrange,
-                title = "AI 训练顾问",
-                subtitle = "注入本地训练上下文的多轮私人教练",
-                onClick = onOpenCoach,
-            )
-            MineRow(
-                icon = Icons.Filled.Devices,
-                tint = MaterialTheme.colorScheme.primary,
-                title = "手机互传数据",
-                subtitle = "同 Wi-Fi 扫码极速直传 / 换机包，支持智能合并去重",
-                onClick = onOpenTransfer,
-            )
-            MineRow(
-                icon = Icons.Filled.Key,
-                tint = PingPangColors.JadeGreen,
-                title = "AI 设置（本地加密密钥）",
-                subtitle = "当前模型：${AppPrefs.currentAiLabel(context)}",
-                onClick = onOpenSettings,
-            )
+        AppCard(contentPadding = PaddingValues(0.dp)) {
+            Column {
+                MineRow(
+                    icon = Icons.Filled.BarChart,
+                    tint = MaterialTheme.colorScheme.primary,
+                    title = "数据图表洞察",
+                    subtitle = "近 8 周频次柱状图 · 个人纪录 · 对手打法胜率",
+                    onClick = onOpenInsights,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                )
+                MineRow(
+                    icon = Icons.Filled.Devices,
+                    tint = PingPangColors.JadeGreen,
+                    title = "手机互传数据",
+                    subtitle = "同 Wi-Fi 扫码极速直传 / 换机包，支持智能合并去重",
+                    onClick = onOpenTransfer,
+                )
+            }
         }
 
         // 本地备份与低版本恢复
-        AppCard(contentPadding = PaddingValues(vertical = 4.dp, horizontal = 14.dp)) {
-            MineRow(
-                icon = Icons.Filled.Storage,
-                tint = MaterialTheme.colorScheme.primary,
-                title = "导出完整本地备份",
-                subtitle = backupProgress ?: "打包数据库 + 视频 + 照片 + 截图（绝不含 API Key）",
-                onClick = { if (backupProgress == null) backupExportLauncher.launch(BackupManager.suggestFileName()) },
-            )
-            MineRow(
-                icon = Icons.Filled.CloudDownload,
-                tint = MaterialTheme.colorScheme.secondary,
-                title = "导入 / 恢复历史备份包",
-                subtitle = "兼容 v0.01~v0.05 所有旧版 zip，智能去重合并",
-                onClick = {
-                    if (backupProgress == null) {
-                        backupImportLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
-                    }
-                },
-            )
+        AppCard(contentPadding = PaddingValues(0.dp)) {
+            Column {
+                MineRow(
+                    icon = Icons.Filled.Storage,
+                    tint = MaterialTheme.colorScheme.primary,
+                    title = "导出完整本地备份",
+                    subtitle = backupProgress ?: "打包数据库 + 视频 + 照片 + 截图到本地 zip",
+                    onClick = { if (backupProgress == null) backupExportLauncher.launch(BackupManager.suggestFileName()) },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                )
+                MineRow(
+                    icon = Icons.Filled.CloudDownload,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    title = "导入 / 恢复历史备份包",
+                    subtitle = "兼容全历史版本备份包，智能去重合并",
+                    onClick = {
+                        if (backupProgress == null) {
+                            backupImportLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                        }
+                    },
+                )
+            }
         }
 
         // 版本与更新
@@ -316,10 +351,18 @@ private fun MineRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(tint.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+        }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall)

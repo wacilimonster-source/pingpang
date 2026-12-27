@@ -8,7 +8,6 @@ import com.pingpang.app.data.db.TrainingSessionDao
 import com.pingpang.app.data.db.VideoClipDao
 import com.pingpang.app.data.db.WeekPlanDao
 import com.pingpang.app.ui.home.DashboardViewModel
-import com.pingpang.app.ui.plan.PlanViewModel
 import com.pingpang.app.ui.video.VideoViewModel
 
 /** 极简 ViewModel 工厂：按需把 Room DAO 注入对应 ViewModel */
@@ -24,8 +23,6 @@ class PingPangViewModelFactory(
         when {
             modelClass.isAssignableFrom(HomeViewModel::class.java) && trainingDao != null ->
                 HomeViewModel(trainingDao) as T
-            modelClass.isAssignableFrom(PlanViewModel::class.java) && stagePlanDao != null ->
-                PlanViewModel(stagePlanDao) as T
             modelClass.isAssignableFrom(VideoViewModel::class.java) && videoClipDao != null ->
                 VideoViewModel(videoClipDao) as T
             modelClass.isAssignableFrom(DashboardViewModel::class.java) &&

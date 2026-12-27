@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -37,6 +38,7 @@ fun LocalImage(
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
     targetMaxSize: Int = 1024,
+    contentScale: ContentScale = ContentScale.Fit,
 ) {
     var bitmap by remember(path) { mutableStateOf<Bitmap?>(null) }
 
@@ -51,6 +53,7 @@ fun LocalImage(
         Image(
             bitmap = bmp.asImageBitmap(),
             contentDescription = contentDescription,
+            contentScale = contentScale,
             modifier = modifier,
         )
     } else {

@@ -1,26 +1,36 @@
 package com.pingpang.app
 
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.SportsTennis
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.outlined.EmojiEvents
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.SportsTennis
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -34,18 +44,13 @@ import com.pingpang.app.ui.battle.MatchDetailScreen
 import com.pingpang.app.ui.battle.MatchEditScreen
 import com.pingpang.app.ui.battle.SkillDetailScreen
 import com.pingpang.app.ui.home.HomeScreen
-import com.pingpang.app.ui.mine.AiCoachScreen
 import com.pingpang.app.ui.mine.InsightsScreen
 import com.pingpang.app.ui.mine.MineScreen
-import com.pingpang.app.ui.mine.SettingsScreen
+import com.pingpang.app.ui.mine.PersonalSummaryScreen
 import com.pingpang.app.ui.mine.TransferScreen
 import com.pingpang.app.ui.opponent.OpponentDetailScreen
 import com.pingpang.app.ui.plan.CheckinScreen
 import com.pingpang.app.ui.plan.HistoryScreen
-import com.pingpang.app.ui.plan.LiveTrainScreen
-import com.pingpang.app.ui.plan.PlanDetailScreen
-import com.pingpang.app.ui.plan.PlanEditScreen
-import com.pingpang.app.ui.plan.PlanScreen
 import com.pingpang.app.ui.plan.SessionDetailScreen
 import com.pingpang.app.ui.theme.PingPangTheme
 import com.pingpang.app.ui.video.CompareScreen
@@ -65,14 +70,19 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class NavItem(val route: String, val label: String, val icon: ImageVector)
+private data class NavItem(
+    val route: String,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+)
 
-/** 极简 4 Tab 底部导航：练 / 影 / 战 / 我 */
+/** 极简 4 Tab 底部导航：练 / 影 / 战 / 我（乒乓拍专属图标 + 填充/线框双态） */
 private val navItems = listOf(
-    NavItem("home", "练", Icons.Filled.FitnessCenter),
-    NavItem("video", "影", Icons.Filled.VideoLibrary),
-    NavItem("battle", "战", Icons.Filled.EmojiEvents),
-    NavItem("mine", "我", Icons.Filled.Person),
+    NavItem("home", "练", Icons.Filled.SportsTennis, Icons.Outlined.SportsTennis),
+    NavItem("video", "影", Icons.Filled.VideoLibrary, Icons.Outlined.VideoLibrary),
+    NavItem("battle", "战", Icons.Filled.EmojiEvents, Icons.Outlined.EmojiEvents),
+    NavItem("mine", "我", Icons.Filled.Person, Icons.Outlined.Person),
 )
 
 private val topLevelRoutes = setOf("home", "video", "battle", "mine")
@@ -80,6 +90,7 @@ private val topLevelRoutes = setOf("home", "video", "battle", "mine")
 @Composable
 fun PingPangAppRoot() {
     val navController = rememberNavController()
+    val haptic = LocalHapticFeedback.current
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
     val showBottomBar = currentDestination?.route in topLevelRoutes
@@ -88,21 +99,50 @@ fun PingPangAppRoot() {
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             if (showBottomBar) {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                    navItems.forEach { item ->
-                        val selected = currentDestination?.hierarchy?.any { it.route == item.route } == true
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                navController.navigate(item.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
-                            icon = { Icon(item.icon, contentDescription = item.label) },
-                            label = { Text(item.label) },
-                        )
+                Column {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 0.dp,
+                    ) {
+                        navItems.forEach { item ->
+                            val selected = currentDestination?.hierarchy?.any { it.route == item.route } == true
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = {
+                                    if (!selected) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    navController.navigate(item.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                icon = {
+                                    Icon(
+                                        if (selected) item.selectedIcon else item.unselectedIcon,
+                                        contentDescription = item.label,
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        item.label,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -116,15 +156,8 @@ fun PingPangAppRoot() {
             // ---------- Tab 1: 练 ----------
             composable("home") {
                 HomeScreen(
-                    onStartLive = { planId, content, cue ->
-                        navController.navigate("live/$planId?content=${Uri.encode(content)}&cue=${Uri.encode(cue)}")
-                    },
-                    onCheckin = { planId, content ->
-                        navController.navigate("checkin/$planId?prefill=${Uri.encode(content)}")
-                    },
-                    onOpenPlans = { navController.navigate("plan") },
-                    onOpenPlanDetail = { id -> navController.navigate("plan_detail/$id") },
-                    onOpenCoach = { navController.navigate("coach") },
+                    onCustomCheckin = { navController.navigate("checkin/-1") },
+                    onOpenSummary = { navController.navigate("personal_summary") },
                     onOpenHistory = { navController.navigate("history") },
                     onOpenSession = { id -> navController.navigate("session_detail/$id") },
                 )
@@ -153,65 +186,13 @@ fun PingPangAppRoot() {
             // ---------- Tab 4: 我 ----------
             composable("mine") {
                 MineScreen(
+                    onOpenSummary = { navController.navigate("personal_summary") },
                     onOpenInsights = { navController.navigate("insights") },
-                    onOpenCoach = { navController.navigate("coach") },
                     onOpenTransfer = { navController.navigate("transfer") },
-                    onOpenSettings = { navController.navigate("settings") },
                 )
             }
 
             // ---------- 二级聚焦页面 ----------
-            composable(
-                "live/{planId}?content={content}&cue={cue}",
-                arguments = listOf(
-                    navArgument("planId") { type = NavType.LongType },
-                    navArgument("content") { type = NavType.StringType; defaultValue = "" },
-                    navArgument("cue") { type = NavType.StringType; defaultValue = "" },
-                ),
-            ) { entry ->
-                LiveTrainScreen(
-                    planId = entry.arguments?.getLong("planId") ?: -1L,
-                    content = entry.arguments?.getString("content") ?: "",
-                    cue = entry.arguments?.getString("cue") ?: "",
-                    onOpenDelayReplay = { navController.navigate("record?mode=delay") },
-                    onOpenRecord = { navController.navigate("record?mode=record") },
-                    onFinishToCheckin = { pid, c, mins ->
-                        navController.popBackStack()
-                        navController.navigate("checkin/$pid?prefill=${Uri.encode(c)}&duration=$mins")
-                    },
-                    onBack = { navController.popBackStack() },
-                )
-            }
-
-            composable("plan") {
-                PlanScreen(
-                    onNew = { navController.navigate("plan_edit/-1") },
-                    onOpen = { id -> navController.navigate("plan_detail/$id") },
-                    onBack = { navController.popBackStack() },
-                )
-            }
-            composable(
-                "plan_edit/{stageId}",
-                arguments = listOf(navArgument("stageId") { type = NavType.LongType }),
-            ) { entry ->
-                PlanEditScreen(
-                    stageId = entry.arguments?.getLong("stageId") ?: -1L,
-                    onDone = { navController.popBackStack() },
-                )
-            }
-            composable(
-                "plan_detail/{stageId}",
-                arguments = listOf(navArgument("stageId") { type = NavType.LongType }),
-            ) { entry ->
-                val stageId = entry.arguments?.getLong("stageId") ?: -1L
-                PlanDetailScreen(
-                    stageId = stageId,
-                    onEdit = { navController.navigate("plan_edit/$stageId") },
-                    onCheckin = { pid, c -> navController.navigate("checkin/$pid?prefill=${Uri.encode(c)}") },
-                    onStartLive = { pid, c -> navController.navigate("live/$pid?content=${Uri.encode(c)}") },
-                    onBack = { navController.popBackStack() },
-                )
-            }
             composable(
                 "checkin/{planId}?prefill={prefill}&duration={duration}&sessionId={sessionId}",
                 arguments = listOf(
@@ -237,6 +218,7 @@ fun PingPangAppRoot() {
                     sessionId = entry.arguments?.getLong("sessionId") ?: -1L,
                     onBack = { navController.popBackStack() },
                     onEdit = { id -> navController.navigate("checkin/0?sessionId=$id") },
+                    onOpenVideo = { vid -> navController.navigate("video_detail/$vid") },
                     onOpenCompare = { vid -> navController.navigate("compare?ids=$vid") },
                 )
             }
@@ -298,6 +280,7 @@ fun PingPangAppRoot() {
                 OpponentDetailScreen(
                     opponentId = entry.arguments?.getLong("opponentId") ?: -1L,
                     onBack = { navController.popBackStack() },
+                    onOpenMatch = { mid -> navController.navigate("match_detail/$mid") },
                 )
             }
             composable(
@@ -307,23 +290,22 @@ fun PingPangAppRoot() {
                 SkillDetailScreen(
                     skillId = entry.arguments?.getLong("skillId") ?: -1L,
                     onBack = { navController.popBackStack() },
+                    onOpenVideo = { vid -> navController.navigate("video_detail/$vid") },
                     onCompareEvolution = { ids -> navController.navigate("compare?ids=${ids.joinToString(",")}") },
+                )
+            }
+            composable("personal_summary") {
+                PersonalSummaryScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenSession = { id -> navController.navigate("session_detail/$id") },
+                    onOpenMatch = { id -> navController.navigate("match_detail/$id") },
                 )
             }
             composable("insights") {
                 InsightsScreen(onBack = { navController.popBackStack() })
             }
-            composable("coach") {
-                AiCoachScreen(
-                    onBack = { navController.popBackStack() },
-                    onOpenSettings = { navController.navigate("settings") },
-                )
-            }
             composable("transfer") {
                 TransferScreen(onBack = { navController.popBackStack() })
-            }
-            composable("settings") {
-                SettingsScreen(onBack = { navController.popBackStack() })
             }
         }
     }

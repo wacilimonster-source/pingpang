@@ -3,7 +3,6 @@ package com.pingpang.app.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.net.Uri
 import android.os.Build
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
@@ -22,11 +21,16 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
+import java.io.IOException
 import java.io.InputStreamReader
+import java.net.ConnectException
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.URI
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
@@ -34,7 +38,6 @@ import kotlin.random.Random
  * 极简同 Wi-Fi / 热点局域网直传引擎（零外部服务端框架、零云端、零账号）：
  * - 发送端启动仅在当前页存活的临时只读 HTTP Server（随机端口 + 4 位一次性配对码）
  * - 接收端扫码或输入 IP:端口 + 配对码，通过 OkHttp 流式拉取并智能合并/覆盖
- * - 绝不传输 API Key
  */
 object LanTransfer {
 
@@ -58,15 +61,45 @@ object LanTransfer {
         val includeVideos: Boolean,
     )
 
-    /** 解析二维码或手动输入 */
+    /** 严格校验手动输入的 IPv4:端口（拦截非法的 host 与越界端口） */
+    fun parseManualAddress(raw: String): Pair<String, Int>? {
+        val text = raw.trim()
+        if (text.isEmpty() || text.any { it.isWhitespace() }) return null
+        val colonIdx = text.indexOf(':')
+        if (colonIdx <= 0 || colonIdx != text.lastIndexOf(':')) return null
+        val host = text.substring(0, colonIdx)
+        val portStr = text.substring(colonIdx + 1)
+        if (!isValidIpv4(host)) return null
+        val port = portStr.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+        return host to port
+    }
+
+    private fun isValidIpv4(host: String): Boolean {
+        val octets = host.split('.')
+        if (octets.size != 4) return false
+        return octets.all { part ->
+            part.isNotEmpty() && part.length <= 3 && part.all(Char::isDigit) &&
+                (part.length == 1 || !part.startsWith('0')) &&
+                (part.toIntOrNull() in 0..255)
+        }
+    }
+
+    /** 解析二维码或手动输入（纯 JVM 实现，无 Android 框架依赖） */
     fun parseQrPayload(raw: String): EndpointInfo? {
         val text = raw.trim()
         if (!text.startsWith("pp://")) return null
         return try {
-            val uri = Uri.parse(text)
-            val host = uri.host ?: return null
-            val port = uri.port.takeIf { it > 0 } ?: return null
-            val pin = uri.getQueryParameter("pin")?.takeIf { it.length == 4 } ?: return null
+            val uri = URI.create(text)
+            val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+            val port = uri.port.takeIf { it in 1..65535 } ?: return null
+            val params = (uri.rawQuery ?: "")
+                .split("&")
+                .mapNotNull { pair ->
+                    val idx = pair.indexOf('=')
+                    if (idx > 0) pair.substring(0, idx) to pair.substring(idx + 1) else null
+                }
+                .toMap()
+            val pin = params["pin"]?.takeIf { it.length == 4 && it.all(Char::isDigit) } ?: return null
             EndpointInfo(host, port, pin)
         } catch (_: Exception) {
             null
@@ -183,8 +216,11 @@ object LanTransfer {
                     writeTextResponse(s, 405, "Method Not Allowed")
                     return
                 }
-                val uri = Uri.parse("http://local${parts[1]}")
-                if (uri.getQueryParameter("pin") != pin) {
+                val uri = runCatching { URI.create("http://local${parts[1]}") }.getOrNull()
+                val reqPin = uri?.rawQuery?.split("&")
+                    ?.mapNotNull { kv -> kv.indexOf('=').takeIf { it > 0 }?.let { kv.substring(0, it) to kv.substring(it + 1) } }
+                    ?.toMap()?.get("pin")
+                if (uri == null || reqPin != pin) {
                     writeTextResponse(s, 403, "Invalid PIN")
                     return
                 }
@@ -260,23 +296,35 @@ object LanTransfer {
             .readTimeout(180, TimeUnit.SECONDS)
             .build()
 
+        private fun friendlyIoError(e: IOException): String = when (e) {
+            is SocketTimeoutException -> "连接超时，请确认两台手机已连同一 Wi-Fi 或热点，且旧手机保持在发送页"
+            is ConnectException -> "无法连接旧手机，请确认旧手机正停留在发送页且地址端口无误"
+            is UnknownHostException -> "无法识别该地址，请检查 IP 地址是否填写正确"
+            else -> "局域网连接失败，请确认两台手机在同一 Wi-Fi 或热点下重试"
+        }
+
         suspend fun fetchMeta(endpoint: EndpointInfo): RemoteMeta = withContext(Dispatchers.IO) {
             val req = Request.Builder()
                 .url("http://${endpoint.host}:${endpoint.port}/meta?pin=${endpoint.pin}")
                 .build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("连接失败（HTTP ${resp.code}），请核对配对码和同一 Wi-Fi")
-                val obj = JSONObject(resp.body?.string() ?: error("空响应"))
-                RemoteMeta(
-                    deviceName = obj.optString("deviceName", "另一台手机"),
-                    schemaVersion = obj.optInt("schemaVersion", 4),
-                    sessionCount = obj.optInt("sessionCount", 0),
-                    matchCount = obj.optInt("matchCount", 0),
-                    videoCount = obj.optInt("videoCount", 0),
-                    photoCount = obj.optInt("photoCount", 0),
-                    totalBytes = obj.optLong("totalBytes", 0L),
-                    includeVideos = obj.optBoolean("includeVideos", true),
-                )
+            try {
+                http.newCall(req).execute().use { resp ->
+                    if (resp.code == 403) error("配对码错误，请核对旧手机屏幕上的 4 位数字")
+                    if (!resp.isSuccessful) error("连接失败（HTTP ${resp.code}），请核对旧手机是否停留在发送页")
+                    val obj = JSONObject(resp.body?.string() ?: error("旧手机返回了空数据，请重试"))
+                    RemoteMeta(
+                        deviceName = obj.optString("deviceName", "另一台手机"),
+                        schemaVersion = obj.optInt("schemaVersion", 4),
+                        sessionCount = obj.optInt("sessionCount", 0),
+                        matchCount = obj.optInt("matchCount", 0),
+                        videoCount = obj.optInt("videoCount", 0),
+                        photoCount = obj.optInt("photoCount", 0),
+                        totalBytes = obj.optLong("totalBytes", 0L),
+                        includeVideos = obj.optBoolean("includeVideos", true),
+                    )
+                }
+            } catch (e: IOException) {
+                error(friendlyIoError(e))
             }
         }
 
@@ -286,36 +334,45 @@ object LanTransfer {
             expectedBytes: Long,
             onProgress: (downloadedBytes: Long, speedBytesPerSec: Long) -> Unit,
         ): File = withContext(Dispatchers.IO) {
+            if (expectedBytes > 0L && !com.pingpang.app.util.MediaHelper.ensureStorage(context, expectedBytes + 50L * 1024 * 1024)) {
+                error("手机剩余存储空间不足，至少需要 ${BackupManager.formatSize(expectedBytes + 50L * 1024 * 1024)}")
+            }
             val target = File(context.cacheDir, "lan_recv_${System.currentTimeMillis()}.zip")
             val req = Request.Builder()
                 .url("http://${endpoint.host}:${endpoint.port}/bundle?pin=${endpoint.pin}")
                 .build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("接收失败（HTTP ${resp.code}）")
-                val body = resp.body ?: error("空数据流")
-                val startTime = System.currentTimeMillis()
-                var readTotal = 0L
-                var lastReport = 0L
-                val buf = ByteArray(64 * 1024)
-                body.byteStream().use { input ->
-                    target.outputStream().use { output ->
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n == -1) break
-                            output.write(buf, 0, n)
-                            readTotal += n
-                            val now = System.currentTimeMillis()
-                            if (now - lastReport >= 200L) {
-                                val elapsedSec = ((now - startTime).coerceAtLeast(1L)) / 1000.0
-                                onProgress(readTotal, (readTotal / elapsedSec).toLong())
-                                lastReport = now
+            try {
+                http.newCall(req).execute().use { resp ->
+                    if (resp.code == 403) error("配对码错误，请重新核对后连接")
+                    if (!resp.isSuccessful) error("接收失败（HTTP ${resp.code}），请重试")
+                    val body = resp.body ?: error("旧手机未返回数据流，请重试")
+                    val startTime = System.currentTimeMillis()
+                    var readTotal = 0L
+                    var lastReport = 0L
+                    val buf = ByteArray(64 * 1024)
+                    body.byteStream().use { input ->
+                        target.outputStream().use { output ->
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n == -1) break
+                                output.write(buf, 0, n)
+                                readTotal += n
+                                val now = System.currentTimeMillis()
+                                if (now - lastReport >= 200L) {
+                                    val elapsedSec = ((now - startTime).coerceAtLeast(1L)) / 1000.0
+                                    onProgress(readTotal, (readTotal / elapsedSec).toLong())
+                                    lastReport = now
+                                }
                             }
+                            output.flush()
                         }
-                        output.flush()
                     }
+                    val elapsedSec = ((System.currentTimeMillis() - startTime).coerceAtLeast(1L)) / 1000.0
+                    onProgress(readTotal, (readTotal / elapsedSec).toLong())
                 }
-                val elapsedSec = ((System.currentTimeMillis() - startTime).coerceAtLeast(1L)) / 1000.0
-                onProgress(readTotal, (readTotal / elapsedSec).toLong())
+            } catch (e: IOException) {
+                runCatching { target.delete() }
+                error(friendlyIoError(e))
             }
             target
         }

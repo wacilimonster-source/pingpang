@@ -2,6 +2,7 @@ package com.pingpang.app.ui.battle
 
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,12 +12,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
@@ -38,6 +42,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.pingpang.app.PingPangApp
@@ -48,6 +54,7 @@ import com.pingpang.app.ui.components.CuePill
 import com.pingpang.app.ui.components.TagBadge
 import com.pingpang.app.ui.components.TopBar
 import com.pingpang.app.ui.theme.PingPangColors
+import com.pingpang.app.util.LocalImage
 import kotlinx.coroutines.launch
 
 /**
@@ -57,6 +64,7 @@ import kotlinx.coroutines.launch
 fun SkillDetailScreen(
     skillId: Long,
     onBack: () -> Unit,
+    onOpenVideo: (Long) -> Unit = {},
     onCompareEvolution: (List<Long>) -> Unit,
 ) {
     val context = LocalContext.current
@@ -66,6 +74,7 @@ fun SkillDetailScreen(
     val allVideos by db.videoClipDao().observeAll().collectAsState(initial = emptyList())
 
     var showEdit by remember { mutableStateOf(false) }
+    var showAddProblem by remember { mutableStateOf(false) }
     var showVideoLink by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
@@ -79,7 +88,10 @@ fun SkillDetailScreen(
     }
 
     val linkedIds = JsonUtils.stringToList(sc.linkedVideoIdsJson).mapNotNull { it.toLongOrNull() }
-    val linkedClips = linkedIds.mapNotNull { id -> allVideos.find { it.id == id } }.sortedBy { it.date }
+    val linkedClips = linkedIds
+        .mapNotNull { id -> allVideos.find { it.id == id } }
+        .sortedWith(compareBy<com.pingpang.app.data.model.VideoClip> { it.date }.thenBy { it.id })
+    val problems = JsonUtils.stringToProblems(sc.problemsJson)
 
     Column(
         Modifier
@@ -115,6 +127,57 @@ fun SkillDetailScreen(
             )
         }
 
+        // 常见毛病与针对解法（系统化沉淀踩坑经验）
+        AppCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("常见毛病与解法（${problems.size}）", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                TextButton(
+                    onClick = { showAddProblem = true },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text(" 记一条")
+                }
+            }
+            if (problems.isEmpty()) {
+                Text(
+                    "把这项技术反复犯的毛病（如：起下旋易下网）和对应解法记下来，练前看一眼立竿见影",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                problems.forEachIndexed { idx, (q, a) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("毛病：$q", style = MaterialTheme.typography.bodyMedium, color = PingPangColors.BallOrangeLight)
+                            if (a.isNotBlank()) {
+                                Text("解法：$a", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    val rest = problems.filterIndexed { i, _ -> i != idx }
+                                    db.skillCardDao().update(
+                                        sc.copy(
+                                            problemsJson = JsonUtils.problemsToString(rest),
+                                            updatedAt = System.currentTimeMillis(),
+                                        )
+                                    )
+                                }
+                            },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = "删除毛病", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+
         // 关联视频与「动作进化对比（最早 vs 最新）」
         AppCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -137,8 +200,36 @@ fun SkillDetailScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            linkedClips.forEach { v ->
-                Text("· ${v.date} ${v.title.ifBlank { "录像" }} (${v.durationMs / 1000}s)", style = MaterialTheme.typography.bodySmall)
+            linkedClips.forEachIndexed { idx, v ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onOpenVideo(v.id) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (v.thumbPath != null) {
+                        LocalImage(
+                            path = v.thumbPath,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)),
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(v.title.ifBlank { "录像" }, style = MaterialTheme.typography.bodyMedium)
+                            if (linkedClips.size >= 2 && idx == 0) {
+                                TagBadge("最早")
+                            } else if (linkedClips.size >= 2 && idx == linkedClips.lastIndex) {
+                                TagBadge("最新", containerColor = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer)
+                            }
+                        }
+                        Text("${v.date} · ${(v.durationMs / 1000).coerceAtLeast(1)}s", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                }
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -222,6 +313,50 @@ fun SkillDetailScreen(
                     }
                 }) { Text("确定") }
             },
+        )
+    }
+
+    if (showAddProblem) {
+        var problem by remember { mutableStateOf("") }
+        var solution by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddProblem = false },
+            title = { Text("记录常见毛病与解法") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = problem,
+                        onValueChange = { problem = it },
+                        label = { Text("容易犯的毛病（如：起下旋下网）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = solution,
+                        onValueChange = { solution = it },
+                        label = { Text("对应解法（如：拍面略亮多向上摩擦）") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val q = problem.trim()
+                    if (q.isBlank()) return@TextButton
+                    scope.launch {
+                        val next = problems + (q to solution.trim())
+                        db.skillCardDao().update(
+                            sc.copy(
+                                problemsJson = JsonUtils.problemsToString(next),
+                                updatedAt = System.currentTimeMillis(),
+                            )
+                        )
+                        showAddProblem = false
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { showAddProblem = false }) { Text("取消") } },
         )
     }
 

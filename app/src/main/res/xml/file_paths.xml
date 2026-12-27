@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- FileProvider 路径：APK 更新缓存、换机导出包、比对截图 -->
+<!-- FileProvider 路径：APK 更新缓存、换机导出包、比对截图、胶皮/训练拍照留档 -->
 <paths>
     <cache-path name="updates" path="updates/" />
     <files-path name="transfers" path="transfers/" />
     <files-path name="screenshots" path="screenshots/" />
+    <files-path name="photos" path="photos/" />
 </paths>

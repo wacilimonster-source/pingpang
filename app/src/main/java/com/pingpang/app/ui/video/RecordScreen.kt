@@ -8,6 +8,7 @@ import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -25,6 +26,8 @@ import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,11 +64,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -97,6 +103,7 @@ fun RecordScreen(
     onSaved: () -> Unit,
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
@@ -109,6 +116,11 @@ fun RecordScreen(
     var stopping by remember { mutableStateOf(false) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
     var recordSeconds by remember { mutableIntStateOf(0) }
+
+    // 录制或落盘期间拦截系统返回键，防止误触导致 MP4 损坏
+    BackHandler(enabled = recording || stopping) {
+        Toast.makeText(context, "请先点击停止录制后再返回", Toast.LENGTH_SHORT).show()
+    }
 
     // 拍完 3 秒轻命名弹窗
     var justSavedClip by remember { mutableStateOf<VideoClip?>(null) }
@@ -180,7 +192,7 @@ fun RecordScreen(
                                 lastSampleMs = now
                                 val rawBmp = imageProxy.toBitmap()
                                 val rot = imageProxy.imageInfo.rotationDegrees.toFloat()
-                                val scale = 420f / maxOf(rawBmp.width, rawBmp.height).coerceAtLeast(1)
+                                val scale = 360f / maxOf(rawBmp.width, rawBmp.height).coerceAtLeast(1)
                                 val m = Matrix().apply {
                                     postScale(scale, scale)
                                     if (rot != 0f) postRotate(rot)
@@ -189,8 +201,8 @@ fun RecordScreen(
                                 rawBmp.recycle()
                                 synchronized(ringBuffer) {
                                     ringBuffer.addLast(now to small)
-                                    val cutoff = now - (delaySec * 1000L + 3000L)
-                                    while (ringBuffer.size > 140 || (ringBuffer.size > 10 && ringBuffer.first.first < cutoff)) {
+                                    val cutoff = now - (delaySec * 1000L + 2000L)
+                                    while (ringBuffer.size > 96 || (ringBuffer.size > 10 && ringBuffer.first.first < cutoff)) {
                                         ringBuffer.removeFirst()
                                     }
                                     val targetTime = now - delaySec * 1000L
@@ -411,16 +423,24 @@ fun RecordScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Spacer(Modifier.size(64.dp))
-                    Button(
-                        onClick = { toggleRecording() },
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (recording) PingPangColors.BallOrange else Color.White,
-                            contentColor = if (recording) Color.White else Color.Black,
-                        ),
-                        modifier = Modifier.size(72.dp),
+                    // 专业相机快门环：待机红圆、录中圆角方块 + 触觉反馈
+                    Box(
+                        modifier = Modifier
+                            .size(74.dp)
+                            .clip(CircleShape)
+                            .border(3.5.dp, Color.White, CircleShape)
+                            .clickable(enabled = !stopping) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                toggleRecording()
+                            },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(if (recording) "停止" else "录")
+                        Box(
+                            modifier = Modifier
+                                .size(if (recording) 28.dp else 56.dp)
+                                .clip(if (recording) RoundedCornerShape(7.dp) else CircleShape)
+                                .background(PingPangColors.BallOrange),
+                        )
                     }
                     OutlinedButton(
                         onClick = {

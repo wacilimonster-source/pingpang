@@ -1,6 +1,6 @@
 {
-  "versionCode": 6,
-  "versionName": "0.05",
-  "updateMessage": "v0.05 (v3.0 全功能极简 MVP)：1.取消 API Key 明文内置，改为本机 Android Keystore 加密存储并支持一键服务商预设；2.重构极简 4 Tab 球馆精密风界面（练/影/战/我）；3.新增练前 Cue、免手语音间歇计时、30秒乒乓原生打卡、AI周检讨写回、AI顾问；4.旗舰比对台升级 TextureView、独立缩放不遮挡、一键水平镜像、声波寻峰+触球偏移同步、直线/三点量角标注与合图截图；拍摄新增环形缓冲延迟回看与拍完轻命名；5.新增比赛极速记录与离线自评分、对手局间3行小抄、统一技术卡与动作进化对比、器材胶皮服役小时数追踪；6.支持 v0.01~v0.04 全版本无损迁移与旧备份兼容，新增同 Wi-Fi 扫码/换机包手机极简互传（智能去重合并）。",
-  "apkDownloadUrl": "https://raw.githubusercontent.com/wacilimonster-source/pingpang/main/0.05/pingpang_v0.05.apk"
+  "versionCode": 7,
+  "versionName": "0.06",
+  "updateMessage": "v0.06（纯本地精雕版）：1.「练」升级单球优先极速打卡，新增「最近练过」自动置顶横滑栏、可折叠随手记、练前口诀联动与今日/连续双状态徽章；2.「影」内置 4 段樊振东统一机位基础动作参考（正/反手上旋、正/反手拉下旋），修复单视频沉浸全屏与返回竖屏、比对台直线/三点量角/镜像正向度数与双路时间轴寻帧；3.「战」支持正反手胶皮独立填写、剩余寿命进度与拍照留档，比赛与打卡保存双击防重，保留子分段状态；4.「我」上线《我的乒乓个人完整汇总》（训赛笔记时间轴、高频词秒筛、阶段归档与 Markdown 导出），全站下线 AI 顾问与本地自评分，回归零干扰纯离线体验；5.修复同 Wi-Fi 手机互传局域网通道与 IPv4 校验，兼容全历史版本数据无损升级。",
+  "apkDownloadUrl": "https://raw.githubusercontent.com/wacilimonster-source/pingpang/main/0.06/pingpang_v0.06.apk"
 }

@@ -24,23 +24,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.pingpang.app.PingPangApp
 import com.pingpang.app.data.JsonUtils
-import com.pingpang.app.data.RatingScale
 import com.pingpang.app.ui.components.AppCard
-import com.pingpang.app.ui.components.TagBadge
 import com.pingpang.app.ui.components.TnumText
 import com.pingpang.app.ui.components.TopBar
 import com.pingpang.app.ui.theme.PingPangColors
 import java.time.LocalDate
-import java.time.temporal.ChronoUnit
 
-/** 精简数据洞察页：近 8 周训练柱状图 + 个人最高纪录 + 离线自评分曲线 + 对手类型胜率 */
+/** 精简数据洞察页：近 8 周训练柱状图 + 个人最高纪录 + 对手类型胜率 */
 @Composable
 fun InsightsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -48,7 +42,6 @@ fun InsightsScreen(onBack: () -> Unit) {
     val sessions by db.trainingSessionDao().observeAll().collectAsState(initial = emptyList())
     val matches by db.matchRecordDao().observeAll().collectAsState(initial = emptyList())
     val opponents by db.opponentDao().observeAll().collectAsState(initial = emptyList())
-    val ratings by db.ratingHistoryDao().observeAll().collectAsState(initial = emptyList())
 
     val weeklyCounts = remember(sessions) {
         val today = LocalDate.now()
@@ -84,9 +77,6 @@ fun InsightsScreen(onBack: () -> Unit) {
         }
         stat.entries.toList().sortedByDescending { it.value.second }
     }
-
-    val currentRating = ratings.lastOrNull()?.scoreAfter ?: 1400
-    val tier = RatingScale.tierFor(currentRating)
 
     Column(
         Modifier
@@ -132,32 +122,6 @@ fun InsightsScreen(onBack: () -> Unit) {
                 }
             }
             Text("深蓝 = 达成每周 ≥3 次目标", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-
-        // 离线自评分曲线
-        AppCard(contentPadding = PaddingValues(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("本地自评分趋势", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                TagBadge("$currentRating · ${tier.code}")
-            }
-            if (ratings.size < 2) {
-                Text("记录 2 场以上比赛后展示实力成长曲线", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                val pts = ratings.takeLast(20).map { it.scoreAfter.toFloat() }
-                val minV = (pts.minOrNull() ?: 1200f) - 25f
-                val maxV = (pts.maxOrNull() ?: 1600f) + 25f
-                val span = (maxV - minV).coerceAtLeast(10f)
-                Canvas(Modifier.fillMaxWidth().height(90.dp).padding(top = 6.dp)) {
-                    val path = Path()
-                    pts.forEachIndexed { idx, v ->
-                        val x = idx * size.width / (pts.size - 1)
-                        val y = size.height - ((v - minV) / span) * size.height
-                        if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                        drawCircle(PingPangColors.BallOrange, radius = 5f, center = Offset(x, y))
-                    }
-                    drawPath(path, PingPangColors.TableBlue, style = Stroke(width = 4f, cap = StrokeCap.Round))
-                }
-            }
         }
 
         // 对手打法类型胜率

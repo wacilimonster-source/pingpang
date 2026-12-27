@@ -23,7 +23,8 @@ object VideoThumbnailer {
             if (scaled !== frame) frame.recycle()
 
             val dir = thumbDir ?: File(context.filesDir, "thumbs").apply { mkdirs() }
-            val name = "thumb_${System.currentTimeMillis()}.jpg"
+            val suffix = java.util.UUID.randomUUID().toString().take(8)
+            val name = "thumb_${System.currentTimeMillis()}_$suffix.jpg"
             val out = File(dir, name)
             out.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 80, it) }
             scaled.recycle()
