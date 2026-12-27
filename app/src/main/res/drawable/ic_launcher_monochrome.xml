@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Android 13+ Material You 单色主题图标层 -->
+    <group
+        android:pivotX="50"
+        android:pivotY="56"
+        android:rotation="41"
+        android:translateX="-1.6"
+        android:translateY="0.2">
+        <path
+            android:fillColor="#000000"
+            android:pathData="M50,36.8 C59.0,36.8 65.4,43.0 65.4,51.4 C65.4,56.9 62.5,61.3 58.3,63.5 L41.7,63.5 C37.5,61.3 34.6,56.9 34.6,51.4 C34.6,43.0 41.0,36.8 50,36.8 Z" />
+        <path
+            android:fillColor="#000000"
+            android:pathData="M46.4,65.7 L53.6,65.7 C53.5,69.8 54.2,74.2 54.8,77.3 C55.0,78.5 54.1,79.5 52.9,79.5 L47.1,79.5 C45.9,79.5 45.0,78.5 45.2,77.3 C45.8,74.2 46.5,69.8 46.4,65.7 Z" />
+    </group>
+    <path
+        android:pathData="M41.2,34.4 C47.6,27.8 56.6,26.8 63.4,29.8"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.6" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M71.4,30.6 a6.4,6.4 0 1,0 0,12.8 a6.4,6.4 0 1,0 0,-12.8 Z" />
+</vector>

@@ -1,8 +1,15 @@
 // 乒乓球训练助手 PingPang · app 模块构建脚本
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.ksp)
+}
+
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
 }
 
 android {
@@ -14,14 +21,27 @@ android {
         minSdk = 26
         targetSdk = 34
         // 发布新版本时同步修改；version.txt 的 versionCode 必须 == 此值（判更新唯一依据）
-        versionCode = 7
-        versionName = "0.06"
+        versionCode = 8
+        versionName = "0.07"
+    }
+
+    signingConfigs {
+        create("releaseStable") {
+            val path = localProps.getProperty("signing.storeFile")
+            if (!path.isNullOrBlank() && file(path).exists()) {
+                storeFile = file(path)
+                storePassword = localProps.getProperty("signing.storePassword", "android")
+                keyAlias = localProps.getProperty("signing.keyAlias", "androiddebugkey")
+                keyPassword = localProps.getProperty("signing.keyPassword", "android")
+            }
+        }
     }
 
     buildTypes {
         release {
-            // 发布版使用 debug 签名，方便用户直接安装测试（正式上架再换正式 keystore）
-            signingConfig = signingConfigs.getByName("debug")
+            // 优先使用 local.properties 指向的持久化签名密钥（与 v0.05/v0.06 一致，防止后续换机/清缓存导致覆盖安装签名冲突）
+            val stableCfg = signingConfigs.getByName("releaseStable")
+            signingConfig = if (stableCfg.storeFile != null) stableCfg else signingConfigs.getByName("debug")
             // R8 代码裁剪 + 资源裁剪：material-icons-extended 全量图标自动收缩，体积可减半
             isMinifyEnabled = true
             isShrinkResources = true

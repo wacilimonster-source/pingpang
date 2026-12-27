@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 深球馆蓝主背景渐变（沉稳竞技蓝 → 深夜蓝） -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="98"
+                android:endY="102"
+                android:startX="12"
+                android:startY="6"
+                android:type="linear">
+                <item android:color="#1F72DE" android:offset="0.0" />
+                <item android:color="#114894" android:offset="0.54" />
+                <item android:color="#071D3D" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 球馆顶灯柔和光晕 -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="30"
+                android:centerY="24"
+                android:gradientRadius="66"
+                android:type="radial">
+                <item android:color="#3360A5FA" android:offset="0.0" />
+                <item android:color="#0060A5FA" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 极淡球台对角光泽切面（纯净高级，不与前景拍柄相切） -->
+    <path
+        android:fillAlpha="0.06"
+        android:fillColor="#FFFFFF"
+        android:pathData="M0,0 L108,0 L108,42 L0,84 Z" />
+</vector>
